@@ -1,4 +1,4 @@
-__pycache__/
-*.pyc
-.DS_Store
-tools/tests/out/
+# Godot editor/import cache (regenerated on open)
+godot/.godot/
+*.tmp
+.claude/
