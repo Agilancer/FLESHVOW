@@ -196,7 +196,7 @@ class Torch extends Node3D:
 		_light.light_color = color
 		_light.light_energy = energy
 		_light.omni_range = light_range
-		_light.omni_attenuation = 1.4
+		_light.omni_attenuation = 1.0
 		_light.shadow_enabled = shadows
 		_light.position.y = 0.4
 		add_child(_light)

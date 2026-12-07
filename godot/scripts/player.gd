@@ -183,6 +183,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			respawn()
 
 
+## Look from a finger drag (already scaled to radians by the touch layer).
+func touch_look(rad: Vector2) -> void:
+	rotate_y(-rad.x)
+	head.rotate_x(-rad.y)
+	head.rotation.x = clampf(head.rotation.x, deg_to_rad(-89.0), deg_to_rad(89.0))
+	_mouse_delta += rad / MOUSE_SENS * 0.6
+
+
 func captured() -> bool:
 	return engaged() and not dead and not won
 

@@ -100,6 +100,8 @@ var arms_lost := 0
 var legs_lost := 0
 var flyer := false
 var height := 1.8
+var _shadow: MeshInstance3D
+static var _shadow_mat: StandardMaterial3D
 var corpse_hp := 70.0
 var scale_k := 1.0
 
@@ -175,9 +177,12 @@ func _ready() -> void:
 	skel.add_child(mod)
 	for mi: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
 		mi.extra_cull_margin = 2.0
+		_add_rim(mi)
 	_measure()
 	_build_body()
 	_build_hitboxes()
+	if not flyer:
+		_add_contact_shadow()
 	_runner = randf() < def.get("run_chance", 1.0)
 	_walk = _pick("walk")
 	_run = _pick("run")
@@ -382,6 +387,65 @@ func _say(vol := -4.0) -> void:
 	if def["voice"] == "roar":
 		pitch = 1.0 / sqrt(scale_k * 0.6)
 	Game.snd(def["voice"], global_position + Vector3.UP * height * 0.8, vol, pitch, 0.15)
+
+
+const RIM_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back, shadows_disabled, fog_disabled;
+uniform vec4 rim_color : source_color = vec4(0.62, 0.56, 0.48, 1.0);
+uniform float power = 2.6;
+uniform float strength = 0.55;
+void fragment() {
+	float f = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), power);
+	ALBEDO = rim_color.rgb * f * strength;
+}
+"""
+static var _rim_mat: ShaderMaterial
+
+
+## A soft dark blot at the feet: grounds the body now that the key light casts no shadows.
+func _add_contact_shadow() -> void:
+	if _shadow_mat == null:
+		var g := Gradient.new()
+		g.set_color(0, Color(0, 0, 0, 0.5))
+		g.set_color(1, Color(0, 0, 0, 0))
+		g.add_point(0.5, Color(0, 0, 0, 0.3))
+		var gt := GradientTexture2D.new()
+		gt.gradient = g
+		gt.fill = GradientTexture2D.FILL_RADIAL
+		gt.fill_from = Vector2(0.5, 0.5)
+		gt.fill_to = Vector2(0.98, 0.5)
+		gt.width = 64
+		gt.height = 64
+		_shadow_mat = StandardMaterial3D.new()
+		_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_shadow_mat.albedo_texture = gt
+		_shadow_mat.disable_fog = true
+		_shadow_mat.render_priority = -1
+	_shadow = MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	var w := clampf(height * 0.75, 0.9, 4.5)
+	pm.size = Vector2(w, w)
+	_shadow.mesh = pm
+	_shadow.material_override = _shadow_mat
+	_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_shadow.position = Vector3(0, 0.04, 0)
+	add_child(_shadow)
+
+
+static func _add_rim(mi: MeshInstance3D) -> void:
+	if _rim_mat == null:
+		var sh := Shader.new()
+		sh.code = RIM_SHADER
+		_rim_mat = ShaderMaterial.new()
+		_rim_mat.shader = sh
+	if mi.mesh == null:
+		return
+	for i in mi.mesh.get_surface_count():
+		var m := mi.get_active_material(i)
+		if m is BaseMaterial3D and m.next_pass == null:
+			m.next_pass = _rim_mat
 
 
 func _rise() -> void:
@@ -611,6 +675,8 @@ func _start_attack() -> void:
 	elif n == "attack_pounce":
 		_atk_hits = [0.42]
 	_atk_dmg = def["dmg"] / (_atk_hits.size() * 0.7 if _atk_hits.size() > 1 else 1.0)
+	if def["voice"] == "groan" and randf() < 0.7:
+		Game.snd("snarl", global_position + Vector3.UP * height * 0.8, -5.0, clampf(1.3 / scale_k, 0.7, 1.4), 0.12, 0.15)
 	if arms_lost >= 2:
 		_atk_dmg *= 0.6
 	_set_cd("attack", _atk_len + randf_range(0.1, 0.6))
@@ -736,7 +802,7 @@ func _cast_tick(delta: float, p: Player) -> void:
 			2:
 				if is_instance_valid(_cast_target) and _cast_target.can_revive():
 					_cast_target.revive()
-					Game.callout("THE DEAD ARE RAISED", Color(0.4, 1.0, 0.3))
+					Game.hud.hint("A necromancer is raising the dead", 2.5)
 				else:
 					for i in 2:
 						var s := FlyingSkull.spawn(global_position + Vector3.UP * (height + 1.0) + Vector3(randf_range(-2, 2), 0, randf_range(-2, 2)))
@@ -851,7 +917,7 @@ func _fly_logic(delta: float, p: Player, to_p: Vector3, dist: float) -> void:
 					_carry_hp = hp
 					p.grabbed_by = self
 					_set_cd("grab", 12.0)
-					Game.callout("SEIZED!", Color(0.9, 0.8, 0.6))
+					pass
 					Game.snd("scream", global_position, 4.0, 0.9)
 				else:
 					p.take_damage(def["dmg"], global_position)
@@ -997,7 +1063,7 @@ func _sever(part: String, dir: Vector3, dmg: float) -> void:
 	var at := skel.global_transform * skel.get_bone_global_pose(b).origin
 	Gore.burst(at, dir + Vector3.UP * 0.5, 70, 1.5, 6)
 	Gore.spray(at, (dir + Vector3.UP * 0.6).normalized(), 24, 1.3)
-	Game.add_score(int((40 if pi["kind"] == "head" else 20) * Game.combo_mult()))
+	Game.add_score(40 if pi["kind"] == "head" else 20)
 	Game.snd("bone_snap", at, 0.0, randf_range(0.8, 1.2))
 	Game.snd("splat", at, -2.0)
 	pi["area"].queue_free()
@@ -1006,7 +1072,7 @@ func _sever(part: String, dir: Vector3, dmg: float) -> void:
 		Game.hud.splatter(0.7)
 	match pi["kind"]:
 		"head":
-			Game.callout("SKULL BURST" if head_burst else "DECAPITATED")
+			pass
 			Game.hitstop(0.06)
 			if not dead:
 				hp = 0.0
@@ -1014,11 +1080,11 @@ func _sever(part: String, dir: Vector3, dmg: float) -> void:
 		"arm":
 			arms_lost += 1
 			if not dead:
-				Game.callout("DISARMED" if arms_lost < 2 else "ARMLESS")
+				pass
 		"leg":
 			legs_lost += 1
 			if not dead:
-				Game.callout("LEGLESS" if def["rig"] != "spider" else "DELIMBED")
+				pass
 				if def["anims"] in ["zombie", "caster"] and not crawler:
 					crawler = true
 					var body := get_node("Body") as CollisionShape3D
@@ -1034,7 +1100,7 @@ func _sever(part: String, dir: Vector3, dmg: float) -> void:
 		"wing":
 			if flyer and not dead:
 				flyer = false
-				Game.callout("CLIPPED")
+				pass
 				state = "chase"
 				velocity.y = 0.0
 
@@ -1082,6 +1148,10 @@ func _die(part: String, dir: Vector3, overkill: float, weapon: String, explosive
 	dead = true
 	state = "dead"
 	_corpse_t = 0.0
+	if _shadow:
+		_shadow.visible = false
+	if def["voice"] == "groan" and not beam:
+		Game.snd("death", global_position + Vector3.UP * height * 0.7, -3.0, clampf(1.2 / scale_k, 0.7, 1.3), 0.1, 0.12)
 	Game.enemy_killed(self)
 	_counted = true
 	remove_from_group("enemies")
@@ -1105,11 +1175,9 @@ func _die(part: String, dir: Vector3, overkill: float, weapon: String, explosive
 	if beam:
 		_desiccate()
 		return
-	var fragile: bool = def.get("fragile", false)
-	var shred_chance := {"grinder": 0.45, "scatter": 0.35, "slug": 0.6, "chewer": 0.12, "boot": 0.5}.get(weapon, 0.0) as float
-	if fragile:
-		shred_chance = minf(shred_chance * 1.6 + 0.15, 0.9)
-	var gib_now := explosive and overkill > max_hp * 0.15 or overkill > max_hp * 0.7 or randf() < shred_chance
+	# bodies come apart only when something truly tears them apart: blasts, or a point-blank
+	# slug / scatter that does well over their whole health. Everything else drops and bleeds.
+	var gib_now := (explosive and overkill > max_hp * 0.3) or overkill > max_hp * 1.4
 	if gib_now:
 		gib.call_deferred(dir, 1.3)
 		return
@@ -1120,7 +1188,7 @@ func _die(part: String, dir: Vector3, overkill: float, weapon: String, explosive
 		_headless_t = randf_range(1.6, 2.8)
 		_play("run_frenzy", 0.1, 1.3)
 		velocity = Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized() * 4.0
-		Game.callout("IT KEEPS RUNNING", Color(0.95, 0.8, 0.6))
+		pass
 	else:
 		_fall()
 	_say(-2.0)
@@ -1198,9 +1266,7 @@ func gib(dir: Vector3, power := 1.0) -> void:
 	if gibbed:
 		return
 	gibbed = true
-	Game.hitstop(0.045 + clampf(height / 1.8, 0.6, 3.0) * 0.02)
 	Game.gibs_made += 1
-	Game.add_score(int(60 * Game.combo_mult()))
 	if not dead:
 		dead = true
 		Game.enemy_killed(self)
@@ -1223,11 +1289,11 @@ func gib(dir: Vector3, power := 1.0) -> void:
 			Gore.limb(scene_res, model, skel, pi["bone"], v, already)
 			already.append(pi["bone"])
 			flung += 1
-	Gore.chunks(center, int(14 * big), power * 1.2, 0.12 * sqrt(big))
+	Gore.chunks(center, int(10 * big), power * 1.1, 0.12 * sqrt(big))
 	Gore.gib_spray(center, dir, power * big)
-	Gore.burst(center, Vector3.UP, 150, 2.3 * power, 10)
+	Gore.burst(center, Vector3.UP, 90, 2.0 * power, 10)
 	Gore.fountain(center, dir, 1.1 * big)
-	Gore.mist(center, 2.4 * big, 24)
+	Gore.mist(center, 2.0 * big, 14)
 	for i in 10:
 		Gore.splat_ray(center, Vector3(randf_range(-1, 1), randf_range(-0.6, 0.4), randf_range(-1, 1)).normalized(), 6.0 * big, randf_range(1.0, 2.2) * big)
 	Game.snd("crunch_splat", center, 4.0, 0.9)
@@ -1235,7 +1301,7 @@ func gib(dir: Vector3, power := 1.0) -> void:
 	var p := _player()
 	if p and p.global_position.distance_to(center) < 5.0:
 		Game.hud.splatter(1.2)
-	Game.callout("GIBBED" if randf() < 0.6 else "OBLITERATED")
+	pass
 	queue_free()
 
 
@@ -1248,7 +1314,7 @@ func _belly_burst() -> void:
 	Gore.chunks(center, 22, 1.6, 0.2)
 	Game.snd("crunch_splat_2", center, 8.0, 0.6)
 	Game.snd("gurgle", center, 6.0, 0.5)
-	Game.callout("ITS BELLY SPLITS — SOMETHING CRAWLS OUT", Color(0.6, 0.9, 0.2))
+	pass
 	var p := _player()
 	if p and p.global_position.distance_to(center) < 7.0:
 		Game.hud.splatter(1.4, Color(0.3, 0.45, 0.05))
@@ -1292,7 +1358,7 @@ func _desiccate() -> void:
 	remove_from_group("damageable")
 	_beam_burn = 1.0
 	_desiccate_tint()
-	Game.callout("EXSANGUINATED", Color(0.85, 0.05, 0.05))
+	pass
 	_replay(_pick("death"), 0.1, 1.6)
 	for pn in parts:
 		if is_instance_valid(parts[pn]["area"]):
@@ -1373,7 +1439,7 @@ func yank(to: Vector3) -> bool:
 	_t = 0.0
 	_special_t = 0.7
 	_replay(_pick("knock"), 0.05)
-	Game.callout("GET OVER HERE", Color(0.85, 0.7, 0.5))
+	pass
 	return true
 
 
@@ -1381,7 +1447,7 @@ func pin(stake: Node3D) -> void:
 	_pinned = stake
 	set_physics_process(true)
 	remove_from_group("corpses")
-	Game.callout("IMPALED", Color(0.8, 0.75, 0.7))
+	pass
 
 
 func carry_to(pos: Vector3, vel: Vector3) -> void:
