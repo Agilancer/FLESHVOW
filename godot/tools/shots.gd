@@ -53,6 +53,30 @@ func _run() -> void:
 	G = get_tree().root.get_node("Game")
 	p = G.player
 	var w := p.weapons
+	if "--title" in OS.get_cmdline_user_args():
+		var m := Menu.new()
+		G.level.add_child(m)
+		await wait(90)
+		await snap("00_title")
+		m._show_howto("title")
+		await wait(10)
+		await snap("00b_howto")
+		m._show_ready("CLICK TO DESCEND", "The Charnel Gate awaits")
+		await RenderingServer.frame_post_draw
+		await snap("00c_ready")
+		get_tree().paused = false
+		get_tree().quit()
+		return
+	if "--horde" in OS.get_cmdline_user_args():
+		await _horde()
+		get_tree().quit()
+		return
+	if "--hordecamp" in OS.get_cmdline_user_args():
+		await put(Vector3(0, 0.1, 62), 0, -2, 20)
+		G.level._gate_ambush()
+		await _carnage("campaign", 1500)
+		get_tree().quit()
+		return
 	if "--maw" in OS.get_cmdline_user_args():
 		w.give("exsang")
 		await _maw()
@@ -165,3 +189,41 @@ func _nearest() -> Node3D:
 				bd = d
 				best = e
 	return best
+
+
+func _horde() -> void:
+	var w := p.weapons
+	for id in ["grinder", "skullcaster"]:
+		w.give(id)
+	await _carnage("horde", 2400)
+
+
+## Fight automatically for `frames`, snapping the carnage and logging load.
+func _carnage(tag: String, frames: int) -> void:
+	var w := p.weapons
+	var guns := ["scatter", "grinder", "chewer", "skullcaster"]
+	var gi := 0
+	var shot_i := 0
+	for f in frames:
+		await get_tree().physics_frame
+		p.hp = 100.0
+		p.dead = false
+		if f % 240 == 0:
+			gi = (gi + 1) % guns.size()
+			if w.owned.has(guns[gi]):
+				w.select(guns[gi])
+		var e := _nearest()
+		if e and e.global_position.distance_to(p.global_position) < 9.0:
+			aim_at(e.aim_point())
+			var d: Dictionary = w.DEFS[w.current] if w.current != "" else {}
+			if not d.is_empty() and w._cd <= 0.0:
+				if w.current == "grinder":
+					w._spin = 1.0
+				w._fire_primary(d)
+		for k in w.ammo.keys():
+			w.ammo[k] = w.AMMO_MAX[k]
+		if f % 300 == 150:
+			shot_i += 1
+			await snap("%s_%02d" % [tag, shot_i])
+			print("[%s] f=%d fps=%d alive=%d kills=%d score=%d gibs=%d nodes=%d" % [tag, f, Engine.get_frames_per_second(),
+				get_tree().get_nodes_in_group("enemies").size(), G.kills, G.score, G.gibs_made, get_tree().get_node_count()])

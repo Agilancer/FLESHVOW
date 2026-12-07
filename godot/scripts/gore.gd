@@ -1,9 +1,9 @@
 class_name Gore
 ## Blood, guts, decals and severed limbs. Everything here is pooled/capped so carnage stays cheap.
 
-const MAX_DECALS := 260
-const MAX_GIBS := 150
-const MAX_LIMBS := 30
+const MAX_DECALS := 380
+const MAX_GIBS := 220
+const MAX_LIMBS := 40
 
 static var blood_mat: StandardMaterial3D
 static var flesh_mat: StandardMaterial3D
@@ -341,6 +341,31 @@ static func burst(pos: Vector3, dir: Vector3, amount := 30, power := 1.0, decal_
 	splat_ray(pos, Vector3.DOWN, 6.0, randf_range(0.6, 1.4) * (0.6 + power * 0.5))
 
 
+## Directed jet of droplets (exit wounds, arterial spray).
+static func spray(pos: Vector3, dir: Vector3, amount := 16, power := 1.0) -> void:
+	_particles(pos, droplet, amount, 0.9, dir, 18.0, 4.0 * power, 11.0 * power, 14.0, 0.5, 1.5)
+	splat_ray(pos, (dir + Vector3.DOWN * 0.2).normalized(), 5.0 + power * 3.0, randf_range(0.7, 1.4) * power)
+
+
+## Cheap airborne meat and bone shrapnel (no physics) layered over the real gibs.
+static func gib_spray(pos: Vector3, dir: Vector3, power := 1.0) -> void:
+	var d := (dir * 0.5 + Vector3.UP).normalized()
+	var m := _particles(pos, meat_meshes.pick_random(), int(18 + 10 * power), 1.2, d, 75.0, 4.0 * power, 13.0 * power, 20.0, 0.5, 1.6 * sqrt(power))
+	m.angular_velocity_min = -900.0
+	m.angular_velocity_max = 900.0
+	var b := _particles(pos, bone_mesh, int(6 + 4 * power), 1.1, d, 80.0, 5.0 * power, 14.0 * power, 20.0, 0.6, 1.3)
+	b.set_particle_flag(CPUParticles3D.PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY, true)
+
+
+## A column of blood that keeps pumping for a moment after something comes apart.
+static func fountain(pos: Vector3, dir: Vector3, size := 1.0) -> void:
+	var p := _particles(pos, droplet, int(70 * size), 0.9, (Vector3.UP * 2.0 + dir).normalized(), 22.0, 4.0 * size, 9.0 * size, 15.0, 0.7, 1.8)
+	p.explosiveness = 0.0
+	p.lifetime = 0.8
+	for i in 4:
+		splat_ray(pos + Vector3.UP * 0.5, Vector3(randf_range(-1, 1), -1.0, randf_range(-1, 1)).normalized(), 5.0, randf_range(1.2, 2.4) * size)
+
+
 static func mist(pos: Vector3, size := 1.0, amount := 8) -> void:
 	var p := _particles(pos, quad, amount, 0.9, Vector3.UP, 180.0, 0.4 * size, 2.0 * size, 0.6, size * 0.8, size * 2.2)
 	var ramp := Gradient.new()
@@ -433,7 +458,7 @@ static func splat_ray(from: Vector3, dir: Vector3, dist: float, size: float) -> 
 		decal(hit.position, hit.normal, size)
 
 
-const BLOOD_SHADES := [Color(0.42, 0.0, 0.01), Color(0.34, 0.0, 0.0), Color(0.26, 0.01, 0.01), Color(0.4, 0.03, 0.02)]
+const BLOOD_SHADES := [Color(0.55, 0.01, 0.01), Color(0.45, 0.0, 0.0), Color(0.36, 0.01, 0.01), Color(0.6, 0.04, 0.02)]
 
 
 static func _new_decal() -> Node3D:
@@ -664,8 +689,8 @@ static func stump(skel: Skeleton3D, cut: int, size: float, duration := 3.0) -> v
 	holder.add_child(cap)
 	var p := CPUParticles3D.new()
 	p.mesh = droplet
-	p.amount = 60
-	p.lifetime = 0.9
+	p.amount = 90
+	p.lifetime = 1.0
 	p.local_coords = false
 	var out := rel.origin.normalized() if rel.origin.length() > 0.001 else Vector3.UP
 	p.direction = out

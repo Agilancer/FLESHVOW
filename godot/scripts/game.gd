@@ -21,6 +21,15 @@ var kills := 0
 var total_enemies := 0
 var start_msec := 0
 var boss_dead := false
+## "campaign" or "horde"; survives scene reloads because this is an autoload.
+var mode := "campaign"
+## True once the title screen has been dismissed for this session (reloads skip straight in).
+var skip_title := false
+var score := 0
+var deaths := 0
+var gibs_made := 0
+var _save := ConfigFile.new()
+const SAVE_PATH := "user://gravewell.cfg"
 
 var _streams := {}
 var _groups := {
@@ -47,6 +56,8 @@ var _snd_cool := {}
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_save.load(SAVE_PATH)
 	for i in 48:
 		var p := AudioStreamPlayer3D.new()
 		p.max_distance = 90.0
@@ -228,11 +239,78 @@ var _combo_msec := 0
 var _hitstop_until := 0
 
 
+## Fresh run: called by the level when it is built.
+func reset_run() -> void:
+	kills = 0
+	total_enemies = 0
+	boss_dead = false
+	zone = ""
+	score = 0
+	deaths = 0
+	gibs_made = 0
+	combo = 0
+	start_msec = Time.get_ticks_msec()
+	Engine.time_scale = 1.0
+
+
+func add_score(points: int) -> void:
+	score += points
+	if hud:
+		hud.score_pop(points)
+
+
+func combo_mult() -> float:
+	return minf(1.0 + 0.5 * maxf(combo - 1, 0), 8.0)
+
+
+## Automated test runs must never write the player's records.
+func _tool_run() -> bool:
+	for a in ["--playtest", "--shots", "--probe"]:
+		if a in OS.get_cmdline_user_args():
+			return true
+	return false
+
+
+func load_best(key: String, default: Variant = 0) -> Variant:
+	return _save.get_value("best", key, default)
+
+
+## Stores value if it beats the old record (higher is better unless lower_better). Returns true on a new record.
+func save_best(key: String, value: Variant, lower_better := false) -> bool:
+	if _tool_run():
+		return false
+	var old: Variant = _save.get_value("best", key, null)
+	if old != null and ((value >= old) if lower_better else (value <= old)):
+		return false
+	_save.set_value("best", key, value)
+	_save.save(SAVE_PATH)
+	return true
+
+
+func force_best(key: String, value: Variant) -> void:
+	if _tool_run():
+		return
+	_save.set_value("best", key, value)
+	_save.save(SAVE_PATH)
+
+
+## Campaign grade from final score.
+static func rank_for(points: int) -> String:
+	for r in [[70000, "S"], [50000, "A"], [32000, "B"], [18000, "C"]]:
+		if points >= r[0]:
+			return r[1]
+	return "D"
+
+
 func enemy_killed(e: Node) -> void:
 	kills += 1
 	var now := Time.get_ticks_msec()
 	combo = combo + 1 if now - _combo_msec < int(COMBO_WINDOW * 1000.0) else 1
 	_combo_msec = now
+	var base := 100
+	if e is Node3D and is_instance_valid(e) and e.get("max_hp") != null:
+		base = clampi(int(e.get("max_hp")) * 2, 60, 1500)
+	add_score(int(base * combo_mult()))
 	if hud:
 		hud.update_kills()
 		if combo >= 2:
@@ -253,19 +331,21 @@ func enemy_killed(e: Node) -> void:
 		Gore.embers(pos, 8, 0.4, Color(1.0, 0.25, 0.08))
 
 
-## Freeze-frame punch for big hits. Real-time so it never sticks.
-func hitstop(duration: float, scale := 0.05) -> void:
+## Freeze-frame punch for big hits. Restored by the wall clock in _process, so it can never stick.
+func hitstop(duration: float, scale := 0.12) -> void:
 	if "--playtest" in OS.get_cmdline_user_args():
 		return
 	var now := Time.get_ticks_msec()
-	var until := now + int(duration * 1000.0)
-	if until <= _hitstop_until:
+	# one punch at a time: chains of gibs shouldn't turn into a slideshow
+	if now < _hitstop_until + 300:
 		return
-	_hitstop_until = until
+	_hitstop_until = now + int(minf(duration, 0.08) * 1000.0)
 	Engine.time_scale = scale
-	get_tree().create_timer(duration, true, false, true).timeout.connect(func():
-		if Time.get_ticks_msec() >= _hitstop_until - 5:
-			Engine.time_scale = 1.0)
+
+
+func _process(_delta: float) -> void:
+	if Engine.time_scale != 1.0 and Time.get_ticks_msec() >= _hitstop_until:
+		Engine.time_scale = 1.0
 
 
 func message(text: String, color := Color(0.85, 0.75, 0.6), dur := 2.5) -> void:
@@ -280,11 +360,11 @@ func callout(text: String, color := Color(0.9, 0.1, 0.05)) -> void:
 
 # ---------------------------------------------------------------- atmosphere
 const ZONES := {
-	"gate": {"title": "THE CHARNEL GATE", "sub": "Where the bellmen buried what would not stay buried", "fog": Color(0.16, 0.1, 0.07), "dens": 0.016, "vol": Color(0.25, 0.14, 0.08), "amb": Color(0.42, 0.3, 0.24), "amb_e": 1.05, "music": "dark_2"},
-	"fen": {"title": "THE ROT FEN", "sub": "The drowned do not float. They wait.", "fog": Color(0.09, 0.13, 0.06), "dens": 0.022, "vol": Color(0.2, 0.3, 0.1), "amb": Color(0.3, 0.36, 0.24), "amb_e": 1.0, "music": "dark_4"},
-	"foundry": {"title": "THE RENDERING FOUNDRY", "sub": "Tallow, bonemeal, and the rest is sold as meat", "fog": Color(0.22, 0.07, 0.02), "dens": 0.013, "vol": Color(0.5, 0.15, 0.04), "amb": Color(0.45, 0.26, 0.16), "amb_e": 0.95, "music": "action_3"},
-	"belfry": {"title": "THE FROSTBITTEN BELFRY", "sub": "Ring the bell and something below answers", "fog": Color(0.12, 0.1, 0.14), "dens": 0.011, "vol": Color(0.25, 0.2, 0.3), "amb": Color(0.35, 0.32, 0.42), "amb_e": 1.1, "music": "dark_4"},
-	"maw": {"title": "THE MAW OF GRAVEWELL", "sub": "It has three mouths and it is always hungry", "fog": Color(0.2, 0.02, 0.02), "dens": 0.012, "vol": Color(0.45, 0.04, 0.03), "amb": Color(0.45, 0.12, 0.1), "amb_e": 1.05, "music": "action_5"},
+	"gate": {"title": "THE CHARNEL GATE", "sub": "Where the bellmen buried what would not stay buried", "fog": Color(0.16, 0.1, 0.07), "dens": 0.0112, "vol": Color(0.25, 0.14, 0.08), "amb": Color(0.42, 0.3, 0.24), "amb_e": 1.50, "music": "dark_2"},
+	"fen": {"title": "THE ROT FEN", "sub": "The drowned do not float. They wait.", "fog": Color(0.09, 0.13, 0.06), "dens": 0.0154, "vol": Color(0.2, 0.3, 0.1), "amb": Color(0.3, 0.36, 0.24), "amb_e": 1.45, "music": "dark_4"},
+	"foundry": {"title": "THE RENDERING FOUNDRY", "sub": "Tallow, bonemeal, and the rest is sold as meat", "fog": Color(0.22, 0.07, 0.02), "dens": 0.0091, "vol": Color(0.5, 0.15, 0.04), "amb": Color(0.45, 0.26, 0.16), "amb_e": 1.40, "music": "action_3"},
+	"belfry": {"title": "THE FROSTBITTEN BELFRY", "sub": "Ring the bell and something below answers", "fog": Color(0.12, 0.1, 0.14), "dens": 0.0077, "vol": Color(0.25, 0.2, 0.3), "amb": Color(0.35, 0.32, 0.42), "amb_e": 1.55, "music": "dark_4"},
+	"maw": {"title": "THE MAW OF GRAVEWELL", "sub": "It has three mouths and it is always hungry", "fog": Color(0.2, 0.02, 0.02), "dens": 0.0084, "vol": Color(0.45, 0.04, 0.03), "amb": Color(0.45, 0.12, 0.1), "amb_e": 1.50, "music": "action_5"},
 }
 var zone := ""
 
