@@ -46,10 +46,12 @@ var player: Player
 var cam: Camera3D
 var vm_cam: Camera3D
 var holder: Node3D
+var vm_layer: CanvasLayer
 var _models := {}
 var _muzzles := {}
 var _rests := {}
 var _cd := 0.0
+var _tap := 0.0  # buffers a click shorter than a frame so quick taps always fire
 var _switch_t := 0.0
 var _pending := ""
 var _spin := 0.0
@@ -89,6 +91,7 @@ func _ready() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 0
 	add_child(layer)
+	vm_layer = layer
 	var svc := SubViewportContainer.new()
 	svc.stretch = true
 	svc.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -290,6 +293,11 @@ func muzzle_world() -> Vector3:
 	return cam.global_position - cam.global_basis.z * 0.5 + cam.global_basis.y * -0.2
 
 
+func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("shoot") and not get_tree().paused and Game.player and Game.player.engaged():
+		_tap = 0.18
+
+
 func tick(delta: float, active: bool) -> void:
 	vm_cam.global_transform = cam.global_transform
 	_cd = maxf(_cd - delta, 0.0)
@@ -311,7 +319,8 @@ func tick(delta: float, active: bool) -> void:
 		_set_beam(false)
 		return
 	var d: Dictionary = DEFS[current]
-	var shoot := active and Input.is_action_pressed("shoot")
+	_tap -= delta
+	var shoot := active and (Input.is_action_pressed("shoot") or _tap > 0.0)
 	var alt := active and Input.is_action_pressed("alt_fire")
 
 	if current == "grinder":
@@ -402,6 +411,7 @@ func _auto_switch() -> void:
 
 
 func _fire_primary(d: Dictionary) -> void:
+	_tap = 0.0
 	if not _consume(d["ammo"], 1):
 		return
 	_cd = d["rate"]

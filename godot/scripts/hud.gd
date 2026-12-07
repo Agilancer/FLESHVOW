@@ -65,6 +65,14 @@ var _combo_label := ""
 var _combo_pop := 0.0
 var _frenzy_t := 0.0
 var _kills_pop := 0.0
+var _score_shown := 0.0
+var _score_pop := 0.0
+var _pops: Array = []
+var _wave := 0
+var _wave_left := 0
+var _wave_break := false
+var _wave_break_t := 0.0
+const RADAR_RANGE := 42.0
 
 
 func _ready() -> void:
@@ -234,6 +242,11 @@ func _process(delta: float) -> void:
 	_hm_t = maxf(_hm_t - delta / (0.5 if _hm_kill else 0.28), 0.0)
 	_combo_pop = maxf(_combo_pop - delta * 4.0, 0.0)
 	_kills_pop = maxf(_kills_pop - delta * 3.0, 0.0)
+	_score_pop = maxf(_score_pop - delta * 3.0, 0.0)
+	_score_shown = move_toward(_score_shown, Game.score, maxf(absf(Game.score - _score_shown) * delta * 8.0, 40.0 * delta))
+	for pp in _pops:
+		pp[1] -= delta * 1.1
+	_pops = _pops.filter(func(pp): return pp[1] > 0.0)
 	if _combo_t > 0.0:
 		_combo_t = maxf(_combo_t - delta, 0.0)
 		if _combo_t <= 0.0:
@@ -302,11 +315,12 @@ func _draw_hud() -> void:
 		_draw_boss(vp, t)
 	if _combo_n >= 2 and _combo_t > 0.0:
 		_draw_combo(vp)
-	if not p.engaged() and not p.dead and not _victory.visible:
-		_canvas.draw_rect(Rect2(Vector2.ZERO, vp), Color(0.03, 0.0, 0.0, 0.55))
-		var a := 0.7 + 0.3 * sin(t * 4.0)
-		_txt(Vector2(cx, cy - 10), "CLICK TO ENTER THE GRAVEWELL", 44, Color(0.92, 0.12, 0.06, a), font_title, 1)
-		_txt(Vector2(cx, cy + 34), "Esc releases the mouse", 22, BONE, font_body, 1)
+	if show_hud:
+		_draw_radar(vp, t)
+	_draw_score(vp, Vector2(cx, cy))
+	if _wave > 0:
+		var wt := ("NEXT WAVE IN %d" % ceili(_wave_break_t)) if _wave_break else ("WAVE %d   ·   %d LEFT" % [_wave, _wave_left])
+		_txt(Vector2(cx, 42 if not _boss_on else 118), wt, 26, BONE if not _wave_break else HOT, font_num, 1)
 	if _frenzy_t > 0.0:
 		var a := 0.75 + 0.25 * sin(t * 12.0)
 		_txt(Vector2(cx, 150 if not _boss_on else 132), "GORE FRENZY", 34, Color(1.0, 0.15, 0.05, a), font_title, 1)
@@ -460,6 +474,84 @@ func _draw_boss(vp: Vector2, t: float) -> void:
 		_txt(Vector2(vp.x * 0.5, y + 50), _boss_heads, 20, BONE, font_body, 1)
 
 
+func _draw_radar(vp: Vector2, t: float) -> void:
+	var p := Game.player
+	var r := 76.0
+	var c := Vector2(30.0 + r, vp.y - 178.0 - r)
+	_canvas.draw_circle(c, r + 4.0, Color(0, 0, 0, 0.65))
+	_canvas.draw_circle(c, r, Color(0.09, 0.012, 0.01, 0.72))
+	_canvas.draw_arc(c, r * 0.5, 0.0, TAU, 40, Color(0.8, 0.08, 0.04, 0.25), 1.0, true)
+	_canvas.draw_arc(c, r, 0.0, TAU, 64, Color(0.8, 0.08, 0.04, 0.8), 2.0, true)
+	_canvas.draw_line(c + Vector2(-r, 0), c + Vector2(r, 0), Color(0.8, 0.08, 0.04, 0.15), 1.0)
+	_canvas.draw_line(c + Vector2(0, -r), c + Vector2(0, r), Color(0.8, 0.08, 0.04, 0.15), 1.0)
+	# sweep
+	var sweep := fmod(t * 2.4, TAU)
+	var pts := PackedVector2Array([c])
+	var cols := PackedColorArray([Color(1.0, 0.15, 0.05, 0.3)])
+	for k in 13:
+		pts.append(c + Vector2.from_angle(sweep - k * 0.07) * r)
+		cols.append(Color(1.0, 0.15, 0.05, 0.3 * (1.0 - k / 12.0)))
+	_canvas.draw_polygon(pts, cols)
+	var basis_inv := p.global_basis.orthonormalized().inverse()
+	var near := 0
+	var list: Array = get_tree().get_nodes_in_group("enemies")
+	var boss: Node3D = Game.level.get("boss") if Game.level else null
+	if boss and is_instance_valid(boss) and _boss_on:
+		list.append(boss)
+	for e in list:
+		if not (e is Node3D) or not is_instance_valid(e):
+			continue
+		var d: Vector3 = (e as Node3D).global_position - p.global_position
+		var flat := Vector2(d.x, d.z).length()
+		if flat > RADAR_RANGE * 1.6:
+			continue
+		var l := basis_inv * d
+		var v := Vector2(l.x, l.z) / RADAR_RANGE * r
+		var edge := v.length() > r - 4.0
+		if edge:
+			v = v.normalized() * (r - 4.0)
+		else:
+			near += 1
+		var ang := atan2(v.y, v.x)
+		var diff := fposmod(sweep - ang, TAU)
+		var ping := clampf(1.0 - diff / 1.6, 0.0, 1.0)
+		var big: bool = e == boss or (e.get("height") != null and float(e.get("height")) > 2.6)
+		var col := Color(1.0, 0.2 + ping * 0.5, 0.1 + ping * 0.3, (0.45 if edge else 0.75) + ping * 0.25)
+		var at := c + v
+		var sz := (5.5 if big else 3.2) + ping * 1.5
+		if e == boss:
+			col = Color(1.0, 0.85, 0.3)
+		if d.y > 3.0:
+			_canvas.draw_colored_polygon(PackedVector2Array([at + Vector2(0, -sz - 1), at + Vector2(sz, sz * 0.7), at + Vector2(-sz, sz * 0.7)]), col)
+		elif d.y < -3.0:
+			_canvas.draw_colored_polygon(PackedVector2Array([at + Vector2(0, sz + 1), at + Vector2(sz, -sz * 0.7), at + Vector2(-sz, -sz * 0.7)]), col)
+		else:
+			_canvas.draw_circle(at, sz, col)
+	# you
+	_canvas.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -8), c + Vector2(6, 6), c + Vector2(0, 3), c + Vector2(-6, 6)]), BONE)
+	_txt(c + Vector2(0, r + 22), "%d NEAR" % near if near > 0 else "CLEAR", 16, HOT if near > 0 else DIM, font_num, 1)
+
+
+func _draw_score(vp: Vector2, center: Vector2) -> void:
+	var right := vp.x - 30.0
+	var s := 28 + int(_score_pop * 8.0)
+	_txt(Vector2(right, 124), commas(int(_score_shown)), s, AMBER.lerp(Color.WHITE, _score_pop * 0.6), font_num, 2)
+	_txt(Vector2(right, 146), "SCORE" + ("   x%.1f" % Game.combo_mult() if _combo_n >= 2 and _combo_t > 0.0 else ""), 15, DIM, font_big, 2)
+	for pp in _pops:
+		var life: float = pp[1]
+		var y := center.y - 60.0 - (1.0 - life) * 60.0
+		_txt(Vector2(center.x + 70.0, y), "+%d" % pp[0], 22 + (4 if pp[0] >= 500 else 0), Color(1.0, 0.8, 0.35, clampf(life * 1.5, 0.0, 1.0)), font_num, 0)
+
+
+static func commas(n: int) -> String:
+	var s := str(absi(n))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return ("-" if n < 0 else "") + s + out
+
+
 func _draw_combo(vp: Vector2) -> void:
 	var right := vp.x - 40.0
 	var y := vp.y * 0.42
@@ -500,6 +592,27 @@ func set_dash(_charges: float) -> void:
 
 func update_kills() -> void:
 	_kills_pop = 1.0
+
+
+func score_pop(points: int) -> void:
+	if points <= 0:
+		return
+	_score_pop = 1.0
+	_pops.append([points, 1.0])
+	if _pops.size() > 6:
+		_pops.pop_front()
+
+
+func set_wave(wave: int, left: int, breaking: bool, break_t: float) -> void:
+	_wave = wave
+	_wave_left = left
+	_wave_break = breaking
+	_wave_break_t = break_t
+
+
+func death_text(head: String, body: String) -> void:
+	(_dead.get_child(0) as Label).text = head
+	(_dead.get_child(2) as Label).text = body
 
 
 func set_frenzy(t: float) -> void:

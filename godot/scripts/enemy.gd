@@ -7,7 +7,11 @@ const MON := "res://assets/bm/monsters/"
 
 const DEFS := {
 	"walker": {"models": ["zombie_1", "zombie_2", "zombie_3", "zombie_4", "zombie_5", "zombie_6"], "rig": "ue", "anims": "zombie",
-		"scale": [0.95, 1.12], "hp": 65.0, "dmg": 12.0, "reach": 1.8, "run_chance": 0.4, "climb": true, "mass": 1.0, "drop": 0.4, "voice": "groan", "aggro": 26.0},
+		"scale": [0.95, 1.12], "hp": 48.0, "dmg": 12.0, "reach": 1.8, "run_chance": 0.4, "climb": true, "mass": 1.0, "drop": 0.4, "voice": "groan", "aggro": 26.0},
+	# horde fodder: slow, soft, comes in crowds, falls apart when you look at it hard
+	"shambler": {"models": ["zombie_1", "zombie_2", "zombie_3", "zombie_4", "zombie_5", "zombie_6"], "rig": "ue", "anims": "zombie",
+		"scale": [0.9, 1.1], "hp": 30.0, "dmg": 8.0, "reach": 1.7, "run_chance": 0.18, "climb": true, "mass": 0.8, "drop": 0.08,
+		"voice": "groan", "aggro": 80.0, "corpse": 16.0, "fragile": true},
 	"ogre": {"models": ["zombie_ogre"], "rig": "ue", "anims": "zombie", "scale": [1.6, 1.7], "hp": 520.0, "dmg": 28.0, "reach": 2.8,
 		"charge": true, "throw": true, "mass": 4.0, "drop": 1.0, "loot": 3, "voice": "roar", "aggro": 40.0, "weapon_drop": "grinder"},
 	"necro": {"models": ["zombie_necromancer"], "rig": "ue", "anims": "caster", "scale": [1.05, 1.12], "hp": 150.0, "dmg": 14.0, "reach": 1.8,
@@ -80,7 +84,7 @@ const RIGS := {
 		["leg_r5", "LegR5a", "LegR5c", "cap", 0.035, true, "leg"],
 	],
 }
-const SEVER_FRAC := {"head": 0.55, "arm": 0.45, "leg": 0.5, "wing": 0.35}
+const SEVER_FRAC := {"head": 0.42, "arm": 0.3, "leg": 0.36, "wing": 0.3}
 
 var def_id := "walker"
 var def: Dictionary
@@ -177,8 +181,8 @@ func _ready() -> void:
 	_runner = randf() < def.get("run_chance", 1.0)
 	_walk = _pick("walk")
 	_run = _pick("run")
-	corpse_hp = max_hp * 0.8 + 40.0
-	_voice_t = randf_range(2.0, 7.0)
+	corpse_hp = def.get("corpse", max_hp * 0.8 + 40.0)
+	_voice_t = randf_range(2.0, 7.0) if not def.get("fragile", false) else randf_range(5.0, 18.0)
 	match spawn_mode:
 		"lying":
 			state = "lying"
@@ -895,9 +899,11 @@ func take_hit(part: String, dmg: float, pos: Vector3, dir: Vector3, src: Diction
 	var sever: float = src.get("sever", 1.0)
 	var explosive: bool = src.get("explosive", false)
 	var beam: bool = src.get("beam", false)
-	var amount := clampi(int(dmg * 1.2), 4, 40)
+	var amount := clampi(int(dmg * 1.9), 8, 64)
 	if not beam or randf() < 0.3:
-		Gore.burst(pos, (dir + Vector3(randf_range(-0.3, 0.3), 0.3, randf_range(-0.3, 0.3))).normalized(), amount, clampf(dmg / 25.0, 0.4, 1.6), 1 if dmg < 20.0 else 3)
+		Gore.burst(pos, (dir + Vector3(randf_range(-0.3, 0.3), 0.3, randf_range(-0.3, 0.3))).normalized(), amount, clampf(dmg / 20.0, 0.5, 1.9), 2 if dmg < 20.0 else 4)
+		# exit wound: blood sprays out the far side too
+		Gore.spray(pos + dir * 0.25, dir, clampi(amount / 2, 6, 30), clampf(dmg / 25.0, 0.6, 1.6))
 	Game.snd("squelch", pos, -10.0, 1.0, 0.2, 0.04)
 	if beam:
 		_beam_burn = minf(_beam_burn + dmg / max_hp, 1.0)
@@ -987,9 +993,11 @@ func _sever(part: String, dir: Vector3, dmg: float) -> void:
 	else:
 		Gore.limb(scene_res, model, skel, b, vel, already)
 	mod.set_scale_of(b, 0.0)
-	Gore.stump(skel, b, height * 0.035 / (skel.global_transform.basis.get_scale().x), 3.5 if pi["kind"] == "head" else 2.5)
+	Gore.stump(skel, b, height * 0.035 / (skel.global_transform.basis.get_scale().x), 5.0 if pi["kind"] == "head" else 3.5)
 	var at := skel.global_transform * skel.get_bone_global_pose(b).origin
-	Gore.burst(at, dir + Vector3.UP * 0.5, 40, 1.3, 4)
+	Gore.burst(at, dir + Vector3.UP * 0.5, 70, 1.5, 6)
+	Gore.spray(at, (dir + Vector3.UP * 0.6).normalized(), 24, 1.3)
+	Game.add_score(int((40 if pi["kind"] == "head" else 20) * Game.combo_mult()))
 	Game.snd("bone_snap", at, 0.0, randf_range(0.8, 1.2))
 	Game.snd("splat", at, -2.0)
 	pi["area"].queue_free()
@@ -1081,6 +1089,10 @@ func _die(part: String, dir: Vector3, overkill: float, weapon: String, explosive
 	collision_mask = Game.L_WORLD
 	if _cast_line:
 		_cast_line.visible = false
+	# the body empties onto the floor
+	var under := Game.world_ray(global_position + Vector3.UP * 0.5, global_position + Vector3.DOWN * 2.0)
+	if under:
+		Gore.decal(under.position, under.normal, randf_range(1.8, 3.0) * clampf(height / 1.8, 0.8, 2.5))
 	var p := _player()
 	if p and p.grabbed_by == self:
 		p.grabbed_by = null
@@ -1093,7 +1105,11 @@ func _die(part: String, dir: Vector3, overkill: float, weapon: String, explosive
 	if beam:
 		_desiccate()
 		return
-	var gib_now := explosive and overkill > max_hp * 0.3 or overkill > max_hp * 1.2 or (weapon == "grinder" and randf() < 0.35)
+	var fragile: bool = def.get("fragile", false)
+	var shred_chance := {"grinder": 0.45, "scatter": 0.35, "slug": 0.6, "chewer": 0.12, "boot": 0.5}.get(weapon, 0.0) as float
+	if fragile:
+		shred_chance = minf(shred_chance * 1.6 + 0.15, 0.9)
+	var gib_now := explosive and overkill > max_hp * 0.15 or overkill > max_hp * 0.7 or randf() < shred_chance
 	if gib_now:
 		gib.call_deferred(dir, 1.3)
 		return
@@ -1183,6 +1199,8 @@ func gib(dir: Vector3, power := 1.0) -> void:
 		return
 	gibbed = true
 	Game.hitstop(0.045 + clampf(height / 1.8, 0.6, 3.0) * 0.02)
+	Game.gibs_made += 1
+	Game.add_score(int(60 * Game.combo_mult()))
 	if not dead:
 		dead = true
 		Game.enemy_killed(self)
@@ -1205,10 +1223,12 @@ func gib(dir: Vector3, power := 1.0) -> void:
 			Gore.limb(scene_res, model, skel, pi["bone"], v, already)
 			already.append(pi["bone"])
 			flung += 1
-	Gore.chunks(center, int(10 * big), power * 1.1, 0.12 * sqrt(big))
-	Gore.burst(center, Vector3.UP, 90, 2.0 * power, 8)
-	Gore.mist(center, 2.0 * big, 18)
-	for i in 6:
+	Gore.chunks(center, int(14 * big), power * 1.2, 0.12 * sqrt(big))
+	Gore.gib_spray(center, dir, power * big)
+	Gore.burst(center, Vector3.UP, 150, 2.3 * power, 10)
+	Gore.fountain(center, dir, 1.1 * big)
+	Gore.mist(center, 2.4 * big, 24)
+	for i in 10:
 		Gore.splat_ray(center, Vector3(randf_range(-1, 1), randf_range(-0.6, 0.4), randf_range(-1, 1)).normalized(), 6.0 * big, randf_range(1.0, 2.2) * big)
 	Game.snd("crunch_splat", center, 4.0, 0.9)
 	Game.snd("bone_snap", center, 0.0, 0.7)

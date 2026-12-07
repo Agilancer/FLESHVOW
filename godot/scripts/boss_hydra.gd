@@ -661,5 +661,17 @@ func _dying(delta: float) -> void:
 func _victory() -> void:
 	var secs := (Time.get_ticks_msec() - Game.start_msec) / 1000
 	Game.music("dark_2", -8.0)
-	Game.hud.victory("Slain: %d\nTime: %d:%02d\n\nThe bells of Bellmourn ring for no one.\n\nPress R to descend again" % [Game.kills, secs / 60, secs % 60])
+	# score: big clear bonus, more for a fast descent, a penalty per death
+	var time_bonus := maxi(0, 1200 - secs) * 25
+	Game.add_score(30000 + time_bonus - Game.deaths * 2500)
+	var rank := Game.rank_for(Game.score)
+	var rec_s := Game.save_best("campaign_score", Game.score)
+	var rec_t := Game.save_best("campaign_time", secs, true)
+	var best_rank: String = Game.load_best("campaign_rank", "")
+	if best_rank == "" or "SABCD".find(rank) < "SABCD".find(best_rank):
+		Game.force_best("campaign_rank", rank)
+	var txt := "RANK  %s\n\nScore %s%s   ·   Time %d:%02d%s\nSlain %d   ·   Gibbed %d   ·   Deaths %d\n\n" % [rank, Hud.commas(Game.score),
+		"  (NEW BEST)" if rec_s else "", secs / 60, secs % 60, "  (NEW BEST)" if rec_t else "", Game.kills, Game.gibs_made, Game.deaths]
+	txt += "The bells of Bellmourn ring for no one.\n\nPress R to descend again   ·   T for the title screen"
+	Game.hud.victory(txt)
 	Game.player.won = true

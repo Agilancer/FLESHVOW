@@ -119,8 +119,6 @@ func _ready() -> void:
 	add_child(_hook_line)
 
 	checkpoint = global_transform
-	if not OS.has_feature("web"):
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED  # browsers only allow pointer lock after a click
 	hud.update_health(hp, armor)
 
 
@@ -172,12 +170,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		get_viewport().set_input_as_handled()
 		if OS.has_feature("web"):
-			get_tree().create_timer(0.5, true, false, true).timeout.connect(func():
+			get_tree().create_timer(1.0, true, false, true).timeout.connect(func():
 				if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 					_free_mouse = true
 					Game.message("Pointer lock unavailable here: open the game in its own tab for full mouselook", Color(0.8, 0.6, 0.4), 6.0))
 	elif event.is_action_pressed("restart") and (dead or won):
-		if won:
+		if won or Game.mode == "horde":
+			Game.skip_title = true
+			Engine.time_scale = 1.0
 			get_tree().reload_current_scene()
 		else:
 			respawn()
@@ -535,6 +535,7 @@ func add_armor(amount: float, cap := 200.0) -> bool:
 
 func _die() -> void:
 	dead = true
+	Game.deaths += 1
 	hp = 0.0
 	_release_hook()
 	grabbed_by = null

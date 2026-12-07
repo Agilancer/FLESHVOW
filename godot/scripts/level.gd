@@ -41,8 +41,7 @@ var M := {}
 
 func _ready() -> void:
 	Game.level = self
-	Game.kills = 0
-	Game.total_enemies = 0
+	Game.reset_run()
 	Game.boss_dead = false
 	Game.zone = ""
 	Game.start_msec = Time.get_ticks_msec()
@@ -55,7 +54,15 @@ func _ready() -> void:
 	_build_belfry()
 	_build_maw()
 	_spawn_player()
-	_populate_gate()
+	var tool_run := false
+	for a in ["--playtest", "--probe", "--shots"]:
+		tool_run = tool_run or a in OS.get_cmdline_user_args()
+	if tool_run:
+		Game.mode = "horde" if "--horde" in OS.get_cmdline_user_args() else "campaign"
+	if Game.mode == "horde":
+		_setup_horde_mode()
+	else:
+		_populate_gate()
 	Game.set_zone("gate")
 	if "--playtest" in OS.get_cmdline_user_args():
 		add_child(load("res://tools/playtest.gd").new())
@@ -63,7 +70,9 @@ func _ready() -> void:
 		add_child(load("res://tools/probe.gd").new())
 	if "--shots" in OS.get_cmdline_user_args():
 		add_child(load("res://tools/shots.gd").new())
-	Game.hud.hint("WASD move · SPACE jump · SHIFT dash · E / MMB meat hook · F kick · RMB alt-fire · 1-7 weapons", 9.0)
+	if not tool_run:
+		var menu := Menu.new()
+		add_child(menu)
 
 
 # =====================================================================  API used by the player
@@ -273,9 +282,9 @@ func _environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.35, 0.24, 0.18)
-	env.ambient_light_energy = 1.05
+	env.ambient_light_energy = 1.5
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.55
+	env.tonemap_exposure = 1.9
 	env.glow_enabled = true
 	env.glow_intensity = 0.9
 	env.glow_bloom = 0.06
@@ -285,7 +294,7 @@ func _environment() -> void:
 	env.ssao_radius = 1.4
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.16, 0.1, 0.07)
-	env.fog_density = 0.016
+	env.fog_density = 0.011
 	env.fog_sky_affect = 0.55
 	env.volumetric_fog_enabled = true
 	env.volumetric_fog_density = 0.012
@@ -626,6 +635,80 @@ func later(sec: float, cb: Callable) -> void:
 	get_tree().create_timer(sec).timeout.connect(cb)
 
 
+# =====================================================================  hordes
+const HORDE_CAP := 28
+var _horde_queue := 0
+var _horde_t := 0.0
+var _horde_rate := 0.3
+var _horde: Array = []
+
+
+## Queue `count` zombies that claw up out of the floor around the player, a few at a time.
+func horde(count: int, rate := 0.3) -> void:
+	if "--playtest" in OS.get_cmdline_user_args() or Game.mode == "horde":
+		return
+	_horde_queue += count
+	_horde_rate = rate
+	Game.callout("THE HORDE RISES", Color(0.95, 0.25, 0.08))
+
+
+func horde_alive() -> int:
+	_horde = _horde.filter(func(e): return is_instance_valid(e) and not e.is_dead())
+	return _horde.size()
+
+
+func _horde_tick(delta: float) -> void:
+	if _horde_queue <= 0:
+		return
+	_horde_t -= delta
+	if _horde_t > 0.0 or horde_alive() >= HORDE_CAP:
+		return
+	_horde_t = _horde_rate * randf_range(0.6, 1.4)
+	var spot: Variant = horde_spot()
+	if spot == null:
+		return
+	_horde_queue -= 1
+	_horde.append(foe("shambler" if randf() < 0.85 else "walker", spot, "rise"))
+
+
+## A floor spot 10-24 m from the player, at roughly their height, open to the sky above and in reach.
+func horde_spot(min_r := 10.0, max_r := 24.0) -> Variant:
+	var p := Game.player
+	if p == null or p.dead:
+		return null
+	var base := p.global_position
+	for attempt in 14:
+		var a := randf() * TAU
+		var r := randf_range(min_r, max_r)
+		var c := base + Vector3(cos(a) * r, 0.0, sin(a) * r)
+		var down := Game.world_ray(c + Vector3.UP * 4.0, c + Vector3.DOWN * 6.0)
+		if down.is_empty() or down.normal.y < 0.75:
+			continue
+		var at: Vector3 = down.position
+		if absf(at.y - base.y) > 3.5 or at.y < kill_height(at) + 1.0 or at.y < toxic_height(at) + 0.2:
+			continue
+		if not Game.world_ray(at + Vector3.UP * 0.3, at + Vector3.UP * 2.3).is_empty():
+			continue
+		if not Game.world_ray(base + Vector3.UP * 1.0, at + Vector3.UP * 1.0).is_empty():
+			continue
+		return at + Vector3.UP * 0.05
+	return null
+
+
+func _setup_horde_mode() -> void:
+	var p := Game.player
+	p.global_position = Vector3(0, 0.1, 62)
+	p.rotation.y = 0.0
+	p.set_checkpoint(Transform3D(Basis.IDENTITY, Vector3(0, 0.1, 62)))
+	p.weapons.give("scatter")
+	p.weapons.add_ammo("shells", 30)
+	p.weapons.add_ammo("bullets", 150)
+	_gate_in.set_open(false, true)
+	_gate_out.set_open(false, true)
+	var h := HordeMode.new()
+	add_child(h)
+
+
 func encounter(list: Array, on_clear: Callable, min_time := 5.0) -> void:
 	_encounters.append({"list": list, "cb": on_clear, "t": 0.0, "min": min_time, "last": -1})
 
@@ -640,6 +723,7 @@ func _alive(list: Array) -> int:
 
 func _process(delta: float) -> void:
 	_t += delta
+	_horde_tick(delta)
 	for m in _scroll_mats:
 		m.uv1_offset = Vector3(_t * 0.015, _t * 0.006, _t * 0.011)
 	for r in _rollers:
@@ -801,6 +885,7 @@ func _gate_ambush() -> void:
 	for i in 4:
 		var a := TAU * i / 4.0 + 0.4
 		foe("walker", Vector3(cos(a) * 9.0, 0.1, 58 + sin(a) * 9.0), "rise", list)
+	later(4.0, horde.bind(18, 0.35))
 	later(6.0, func():
 		foe("walker", Vector3(-15.5, 5.1, 52), "drop", list)
 		foe("walker", Vector3(15.5, 5.1, 50), "drop", list)
@@ -941,6 +1026,7 @@ func _fen_risers() -> void:
 	for spot in [Vector3(-8, -12.1, 0), Vector3(8, -12.1, -2), Vector3(-4, -12.1, 12), Vector3(14, -12.1, 14),
 			Vector3(-18, -12.1, 4), Vector3(4, -12.1, -10), Vector3(-14, -12.1, -12)]:
 		foe("walker", spot, "rise")
+	horde(26, 0.28)
 
 
 # =====================================================================  C — THE RENDERING FOUNDRY
@@ -1094,6 +1180,7 @@ func _enter_foundry() -> void:
 	foe("walker", Vector3(-15, 40.1, -55), "normal", list)
 	foe("walker", Vector3(16, 40.1, -55), "normal", list)
 	foe("bloater_armored", Vector3(-22, 40.1, -80), "normal", list, 0.0)
+	later(5.0, horde.bind(28, 0.3))
 	for spot in [Vector3(-10, 50, -60), Vector3(10, 50, -62), Vector3(0, 52, -72)]:
 		skull(spot, list)
 	later(4.0, func():
@@ -1220,6 +1307,7 @@ func _enter_belfry() -> void:
 	foe("walker", Vector3(2, 95.1, -124), "normal")
 	for spot in [Vector3(4, 98, -116), Vector3(-6, 99, -120), Vector3(-14, 106, -132)]:
 		skull(spot)
+	later(3.0, horde.bind(14, 0.45))
 
 
 func _bell_ambush() -> void:
@@ -1230,6 +1318,7 @@ func _bell_ambush() -> void:
 	Game.player.add_trauma(0.4)
 	Game.callout("THE BELL TOLLS — SOMETHING BELOW ANSWERS", Color(0.8, 0.75, 0.95))
 	later(3.0, func(): Game.snd2d("bigroar", -8.0, 0.45))
+	later(4.0, horde.bind(18, 0.35))
 	var list: Array = []
 	later(2.0, func():
 		for a in [0.0, 2.1, 4.2]:
