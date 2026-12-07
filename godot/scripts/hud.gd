@@ -76,7 +76,7 @@ const RADAR_RANGE := 42.0
 
 
 func _ready() -> void:
-	layer = 1
+	layer = 2
 	var base: Font = load(FONT_PATH) if ResourceLoader.exists(FONT_PATH) else ThemeDB.fallback_font
 	var big := FontVariation.new()
 	big.base_font = base
@@ -158,6 +158,10 @@ func _ready() -> void:
 	_sub.position = Vector2(-800, 262)
 	_sub.size = Vector2(1600, 40)
 	_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# a heavy dark outline and shadow so the subtitle reads over busy walls
+	_sub.add_theme_constant_override("outline_size", 12)
+	_sub.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	_sub.add_theme_constant_override("shadow_outline_size", 16)
 	_sub.modulate.a = 0.0
 	add_child(_sub)
 	_hint = _label("", 22, Color(0.8, 0.72, 0.6), font_body)
@@ -169,7 +173,7 @@ func _ready() -> void:
 	add_child(_hint)
 
 	_dead = _screen("YOU ARE CARRION", "The crows have opinions about your remains.\n\nPress R to crawl back out of the dark")
-	_victory = _screen("THE GRAVEWELL IS SILENT", "")
+	_victory = _screen("THE FLESHVOW IS BROKEN", "")
 	_victory_text = _victory.get_child(2)
 
 
@@ -314,10 +318,9 @@ func _draw_hud() -> void:
 	if _boss_on:
 		_draw_boss(vp, t)
 	if _combo_n >= 2 and _combo_t > 0.0:
-		_draw_combo(vp)
+		pass
 	if show_hud:
 		_draw_radar(vp, t)
-	_draw_score(vp, Vector2(cx, cy))
 	if _wave > 0:
 		var wt := ("NEXT WAVE IN %d" % ceili(_wave_break_t)) if _wave_break else ("WAVE %d   ·   %d LEFT" % [_wave, _wave_left])
 		_txt(Vector2(cx, 42 if not _boss_on else 118), wt, 26, BONE if not _wave_break else HOT, font_num, 1)
@@ -478,6 +481,8 @@ func _draw_radar(vp: Vector2, t: float) -> void:
 	var p := Game.player
 	var r := 76.0
 	var c := Vector2(30.0 + r, vp.y - 178.0 - r)
+	if Game.touch:
+		c = Vector2(30.0 + r, 96.0 + r)  # the left thumb lives down there on touch screens
 	_canvas.draw_circle(c, r + 4.0, Color(0, 0, 0, 0.65))
 	_canvas.draw_circle(c, r, Color(0.09, 0.012, 0.01, 0.72))
 	_canvas.draw_arc(c, r * 0.5, 0.0, TAU, 40, Color(0.8, 0.08, 0.04, 0.25), 1.0, true)
@@ -534,13 +539,8 @@ func _draw_radar(vp: Vector2, t: float) -> void:
 
 func _draw_score(vp: Vector2, center: Vector2) -> void:
 	var right := vp.x - 30.0
-	var s := 28 + int(_score_pop * 8.0)
-	_txt(Vector2(right, 124), commas(int(_score_shown)), s, AMBER.lerp(Color.WHITE, _score_pop * 0.6), font_num, 2)
-	_txt(Vector2(right, 146), "SCORE" + ("   x%.1f" % Game.combo_mult() if _combo_n >= 2 and _combo_t > 0.0 else ""), 15, DIM, font_big, 2)
-	for pp in _pops:
-		var life: float = pp[1]
-		var y := center.y - 60.0 - (1.0 - life) * 60.0
-		_txt(Vector2(center.x + 70.0, y), "+%d" % pp[0], 22 + (4 if pp[0] >= 500 else 0), Color(1.0, 0.8, 0.35, clampf(life * 1.5, 0.0, 1.0)), font_num, 0)
+	_txt(Vector2(right, 124), commas(int(_score_shown)), 24, AMBER.darkened(0.15), font_num, 2)
+	_txt(Vector2(right, 144), "SCORE", 14, DIM, font_big, 2)
 
 
 static func commas(n: int) -> String:
@@ -594,13 +594,8 @@ func update_kills() -> void:
 	_kills_pop = 1.0
 
 
-func score_pop(points: int) -> void:
-	if points <= 0:
-		return
-	_score_pop = 1.0
-	_pops.append([points, 1.0])
-	if _pops.size() > 6:
-		_pops.pop_front()
+func score_pop(_points: int) -> void:
+	pass
 
 
 func set_wave(wave: int, left: int, breaking: bool, break_t: float) -> void:
@@ -708,22 +703,27 @@ func hurt(amount: float, angle: float) -> void:
 		splatter(amount / 40.0)
 
 
-## Blood thrown across the "lens".
+## A little blood flecked onto the edges of the "lens" (never across the middle of the view).
 func splatter(amount: float, color := Color(0.45, 0.0, 0.0)) -> void:
 	var vp := get_viewport().get_visible_rect().size
-	for i in clampi(int(amount * 4.0), 1, 8):
+	for i in clampi(int(amount * 2.0), 1, 3):
 		var t := TextureRect.new()
 		t.texture = Gore.splats.pick_random()
-		var s := randf_range(160.0, 420.0) * clampf(amount, 0.5, 1.5)
+		var s := randf_range(110.0, 240.0) * clampf(amount, 0.6, 1.2)
 		t.size = Vector2(s, s)
 		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		t.position = Vector2(randf_range(-0.1, 0.9) * vp.x, randf_range(-0.1, 0.8) * vp.y)
+		var u := randf()
+		match randi() % 4:
+			0: t.position = Vector2(-s * 0.45, u * vp.y - s * 0.5)
+			1: t.position = Vector2(vp.x - s * 0.55, u * vp.y - s * 0.5)
+			2: t.position = Vector2(u * vp.x - s * 0.5, -s * 0.45)
+			_: t.position = Vector2(u * vp.x - s * 0.5, vp.y - s * 0.55)
 		t.pivot_offset = t.size * 0.5
 		t.rotation = randf() * TAU
-		t.self_modulate = Color(color.r, color.g, color.b, 0.85)
+		t.self_modulate = Color(color.r, color.g, color.b, 0.6)
 		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_splatter.add_child(t)
-	while _splatter.get_child_count() > 24:
+	while _splatter.get_child_count() > 8:
 		_splatter.get_child(0).free()
 
 

@@ -67,6 +67,10 @@ func _run() -> void:
 		get_tree().paused = false
 		get_tree().quit()
 		return
+	if "--flash" in OS.get_cmdline_user_args():
+		await _flash_frames()
+		get_tree().quit()
+		return
 	if "--horde" in OS.get_cmdline_user_args():
 		await _horde()
 		get_tree().quit()
@@ -227,3 +231,18 @@ func _carnage(tag: String, frames: int) -> void:
 			await snap("%s_%02d" % [tag, shot_i])
 			print("[%s] f=%d fps=%d alive=%d kills=%d score=%d gibs=%d nodes=%d" % [tag, f, Engine.get_frames_per_second(),
 				get_tree().get_nodes_in_group("enemies").size(), G.kills, G.score, G.gibs_made, get_tree().get_node_count()])
+
+
+## Frame-by-frame muzzle flash strips for every gun.
+func _flash_frames() -> void:
+	var w := p.weapons
+	await put(Vector3(0, 0.1, 66), 0, 0, 30)
+	for id in ["chewer", "scatter", "grinder", "skullcaster"]:
+		w.give(id)
+		w.select(id)
+		await wait(30)
+		w._cd = 0.0
+		w._fire_primary(w.DEFS[id])
+		for f in 6:
+			await snap("flash_%s_%d" % [id, f])
+		await wait(20)

@@ -22,11 +22,12 @@ var _grace := 0.0
 func _ready() -> void:
 	layer = 10
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	Game.menu = self
 	_title = _build_title()
 	_howto = _build_howto()
 	_pause = _build_pause()
 	if Game.skip_title:
-		_show_ready("CLICK TO DESCEND", "Horde mode: survive the waves" if Game.mode == "horde" else "The Charnel Gate awaits")
+		_show_ready(_verb() + " TO DESCEND", "Horde mode: survive the waves" if Game.mode == "horde" else "The Charnel Gate awaits")
 	else:
 		_enter_title()
 
@@ -64,9 +65,11 @@ func _start(mode: String) -> void:
 		_reload()
 		return
 	Game.skip_title = true
-	if OS.has_feature("web"):
+	if Game.touch:
+		_begin_play()
+	elif OS.has_feature("web"):
 		# pointer lock needs a click on the game itself, so take one more click to descend
-		_show_ready("CLICK TO DESCEND", "The Charnel Gate awaits")
+		_show_ready(_verb() + " TO DESCEND", "The Charnel Gate awaits")
 	else:
 		_begin_play()
 
@@ -81,7 +84,10 @@ func _begin_play() -> void:
 	if state == "title" or state == "howto" or not get_meta("started", false):
 		set_meta("started", true)
 		Game.start_msec = Time.get_ticks_msec()
-		Game.hud.hint("WASD move · SPACE jump (twice to double-jump) · SHIFT dash · E hook · F kick · LMB/RMB fire · 1-7 guns", 8.0)
+		if Game.touch:
+			Game.hud.hint("Left thumb moves · drag the right side to look · hold FIRE and drag to aim", 8.0)
+		else:
+			Game.hud.hint("WASD move · SPACE jump (twice to double-jump) · SHIFT dash · E hook · F kick · LMB/RMB fire · 1-7 guns", 8.0)
 	state = "play"
 	get_tree().paused = false
 	_engage()
@@ -91,6 +97,10 @@ func _begin_play() -> void:
 ## inside embeds that refuse it, fall back to a free cursor so the game still plays.
 func _engage() -> void:
 	_grace = 1.3
+	if Game.touch:
+		Game.player._free_mouse = true
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return
 	_web_lock(true)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if OS.has_feature("web"):
@@ -105,7 +115,7 @@ func _pause_game() -> void:
 	get_tree().paused = true
 	_web_lock(true)
 	_pause_head.text = "PAUSED"
-	_pause_sub.text = "Click anywhere to resume"
+	_pause_sub.text = _verb().capitalize() + " anywhere to resume"
 	_pause.visible = true
 
 
@@ -116,6 +126,9 @@ func _show_ready(head: String, sub: String) -> void:
 	Game.player.camera.make_current()
 	_web_lock(true)
 	_title.visible = false
+	_howto.visible = false
+	if Game.hud:
+		Game.hud.visible = false
 	_pause_head.text = head
 	_pause_sub.text = sub
 	_pause.visible = true
@@ -130,6 +143,10 @@ func _reload() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	get_tree().reload_current_scene()
+
+
+func _verb() -> String:
+	return "TAP" if Game.touch else "CLICK"
 
 
 func _web_lock(on: bool) -> void:
@@ -256,13 +273,13 @@ func _build_title() -> Control:
 	box.position = Vector2(90, 86)
 	box.add_theme_constant_override("separation", 4)
 	root.add_child(box)
-	box.add_child(_label("GRAVEWELL", 124, RED, "title"))
+	box.add_child(_label("FLESHVOW", 124, RED, "title"))
 	box.add_child(_label("Descend through the dead. Leave nothing in one piece.", 26, BONE, "body"))
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 26)
 	box.add_child(gap)
 	for line in ["Seven brutal guns, each with an alt-fire", "Hordes of the dead that come apart limb from limb",
-			"Five hellish zones and a three-headed boss", "Chain kills into combos, chase S-ranks and wave records"]:
+			"Five hellish zones and a three-headed boss", "Beat the clock, chase S-ranks and wave records"]:
 		box.add_child(_label("✚  " + line, 22, DIM, "big"))
 	var gap2 := Control.new()
 	gap2.custom_minimum_size = Vector2(0, 30)
@@ -283,7 +300,7 @@ func _build_title() -> Control:
 	var t2 := "Horde best:  wave %d  ·  %s" % [hw, Hud.commas(hs)] if hs > 0 else "Horde best:  not yet attempted"
 	rec.text = t1 + "\n" + t2
 	root.add_child(rec)
-	var foot := _label("Click a choice to begin. The mouse is captured in play; Esc pauses.", 18, Color(0.5, 0.42, 0.36), "body")
+	var foot := _label("Tap a choice to begin. Turn your device sideways; the pause button is at the top." if Game.touch else "Click a choice to begin. The mouse is captured in play; Esc pauses.", 18, Color(0.5, 0.42, 0.36), "body")
 	foot.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	foot.position = Vector2(96, -34)
 	root.add_child(foot)
@@ -325,12 +342,12 @@ func _build_howto() -> Control:
 	right.add_child(_label("HOW TO SURVIVE", 30, BONE, "title"))
 	for tip in [
 			"Be aggressive. Every kill bleeds glowing blood motes that fly to you and heal you.",
-			"Kill fast. Kills within 2.6 s chain into combos (DOUBLE KILL to GORE GOD) that multiply your score.",
-			"Take them apart. Shoot off legs and they crawl; take the head and they run blind. Shotguns and the Grinder shred bodies whole.",
-			"Corpses are not safe. Necromancers raise the dead: kill them first, and gib bodies so nothing gets back up.",
+			"Heads and limbs are worth extra. A fast, deathless run earns the best rank.",
+			"Take them apart. Shoot off legs and they crawl; take the head and they run blind. Explosives tear bodies apart.",
+			"Corpses are not safe. Necromancers raise the dead: kill them first, and blast the bodies so nothing gets back up.",
 			"Use the alt-fires: the bone-slug pierces lines, stakes pin corpses to walls, the nova clears a crowd.",
 			"Launch pads hurl you upward. Chain dash, double-jump and the hook to stay out of reach.",
-			"The radar (bottom left) shows the dead around you. Red dots above or below have an arrow.",
+			"The radar (bottom left, top left on touch screens) shows the dead around you. Red dots above or below have an arrow.",
 			"A burning skull grants GORE FRENZY: triple damage for a short while.",
 			"The boss: sever all three heads before they regrow, then destroy the heart.",
 			"Campaign: finish fast, kill everything, and die little for an S rank. Horde: survive as many waves as you can."]:
@@ -359,7 +376,7 @@ func _show_howto(from: String) -> void:
 
 func _build_pause() -> Control:
 	var root := _full(ColorRect.new())
-	(root as ColorRect).color = Color(0.05, 0.0, 0.0, 0.66)
+	(root as ColorRect).color = Color(0.03, 0.0, 0.0, 0.86)
 	root.visible = false
 	_pause_head = _label("PAUSED", 96, RED, "title")
 	_pause_head.set_anchors_preset(Control.PRESET_CENTER)
@@ -373,7 +390,8 @@ func _build_pause() -> Control:
 	_pause_sub.size = Vector2(1400, 40)
 	_pause_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	root.add_child(_pause_sub)
-	var ctl := _label("WASD move  ·  Space jump / double-jump  ·  Shift dash  ·  E hook  ·  F kick\nLMB fire  ·  RMB alt-fire  ·  1-7 weapons  ·  Q last weapon  ·  Esc pause",
+	var ctl := _label(("Left thumb: move  ·  drag the right side: look  ·  hold FIRE and drag to aim
+ALT alt-fire  ·  JUMP twice to double-jump  ·  DASH  ·  HOOK  ·  KICK  ·  GUN next weapon") if Game.touch else "WASD move  ·  Space jump / double-jump  ·  Shift dash  ·  E hook  ·  F kick\nLMB fire  ·  RMB alt-fire  ·  1-7 weapons  ·  Q last weapon  ·  Esc pause",
 			22, DIM, "big")
 	ctl.set_anchors_preset(Control.PRESET_CENTER)
 	ctl.position = Vector2(-700, -50)

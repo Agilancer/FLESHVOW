@@ -1,12 +1,12 @@
 extends Node3D
-## GRAVEWELL — one long vertical descent and ascent, built entirely in code.
+## FLESHVOW — one long vertical descent and ascent, built entirely in code.
 ##   A  The Charnel Gate      ossuary hall, balconies, the dead get up          (y 0)
 ##   B  The Rot Fen          toxic drowned cavern, islands, bloaters            (y -12)
 ##      The Gullet           launch pad fires you 50 m up a shaft
 ##   C  The Rendering Foundry lava channels, the grinder, catwalks, necromancers (y 40-56)
 ##      The Chimney          launch pad fires you out into the night sky
 ##   D  The Frostbitten Belfry floating ruins, harpies, the great bell         (y 92-112)
-##   E  The Maw of Gravewell  boss arena: the Gravehart Hydra                   (y 40)
+##   E  The Maw of Fleshvow   boss arena: the Gravehart Hydra                   (y 40)
 
 const START := Vector3(0, 0.1, 96)
 const MAW_C := Vector3(90, 40, -150)
@@ -54,6 +54,9 @@ func _ready() -> void:
 	_build_belfry()
 	_build_maw()
 	_spawn_player()
+	_auto_lights()
+	add_child(PostFx.new())
+	Game.play_drone(true)
 	var tool_run := false
 	for a in ["--playtest", "--probe", "--shots"]:
 		tool_run = tool_run or a in OS.get_cmdline_user_args()
@@ -70,6 +73,8 @@ func _ready() -> void:
 		add_child(load("res://tools/probe.gd").new())
 	if "--shots" in OS.get_cmdline_user_args():
 		add_child(load("res://tools/shots.gd").new())
+	if not tool_run or "--touch" in OS.get_cmdline_user_args():
+		add_child(TouchControls.new())
 	if not tool_run:
 		var menu := Menu.new()
 		add_child(menu)
@@ -156,7 +161,7 @@ func _materials() -> void:
 	M["ash"] = Game.mat("ash_1", 4.0)
 	M["road_ash"] = Game.mat("road_ash", 4.0)
 	M["lava"] = _flow_mat("basalt_1", Color(1.0, 0.32, 0.04), 3.2, 3.0, false)
-	M["toxic"] = _flow_mat("fen_1", Color(0.13, 0.19, 0.03), 0.1, 5.0, true)
+	M["toxic"] = _flow_mat("fen_1", Color(0.2, 0.3, 0.07), 0.38, 5.0, true)
 	M["blood_pool"] = _liquid_mat(Color(0.62, 0.02, 0.02), 0.35, 4.0)
 	var bronze := StandardMaterial3D.new()
 	bronze.albedo_color = Color(0.42, 0.3, 0.16)
@@ -167,7 +172,7 @@ func _materials() -> void:
 	bronze.uv1_scale = Vector3.ONE * 0.4
 	M["bronze"] = bronze
 	M["red_glow"] = Game.flat_mat(Color(0.8, 0.02, 0.0), 4.0, 0.3)
-	M["chain"] = Game.flat_mat(Color(0.18, 0.15, 0.13), 0.0, 0.4)
+	M["chain"] = Game.flat_mat(Color(0.11, 0.09, 0.08), 0.0, 0.92)
 	M["dark"] = Game.flat_mat(Color(0.05, 0.04, 0.04), 0.0, 0.9)
 
 
@@ -281,39 +286,69 @@ func _environment() -> void:
 	sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.35, 0.24, 0.18)
-	env.ambient_light_energy = 1.5
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.9
+	env.ambient_light_color = Color(0.62, 0.53, 0.46)
+	env.ambient_light_energy = 2.3
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = 1.12
+	env.tonemap_white = 9.0
 	env.glow_enabled = true
-	env.glow_intensity = 0.9
-	env.glow_bloom = 0.06
-	env.glow_hdr_threshold = 0.95
+	env.glow_intensity = 0.75
+	env.glow_strength = 1.05
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 0.85
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.ssao_enabled = true
-	env.ssao_intensity = 1.6
-	env.ssao_radius = 1.4
+	env.ssao_intensity = 1.4
+	env.ssao_radius = 1.2
+	env.ssil_enabled = true
+	env.ssil_intensity = 0.8
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.16, 0.1, 0.07)
-	env.fog_density = 0.011
-	env.fog_sky_affect = 0.55
-	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.012
+	env.fog_light_color = Color(0.3, 0.25, 0.21)
+	env.fog_light_energy = 1.0
+	env.fog_density = 0.0075
+	env.fog_sky_affect = 0.6
+	env.fog_height = -30.0
+	env.fog_height_density = 0.0
+	env.volumetric_fog_enabled = not Game.mobile
+	env.volumetric_fog_density = 0.008
 	env.volumetric_fog_albedo = Color(0.25, 0.14, 0.08)
 	env.volumetric_fog_length = 56.0
-	env.volumetric_fog_anisotropy = 0.4
+	env.volumetric_fog_anisotropy = 0.45
 	env.adjustment_enabled = true
-	env.adjustment_contrast = 1.12
-	env.adjustment_saturation = 0.82
+	env.adjustment_brightness = 1.04
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 0.86
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	Game.env = env
 
+	# a soft, shadowless key and a cool counter-fill: cheap "bounce light" that gives every
+	# wall, pillar and enemy a lit side and a shaded side, so shapes read even far from torches
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-52, 35, 0)
+	key.light_color = Color(1.0, 0.8, 0.62)
+	key.light_energy = 0.75
+	key.light_specular = 0.35
+	key.shadow_enabled = false
+	key.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	add_child(key)
+	Game.key_light = key
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(28, -150, 0)
+	fill.light_color = Color(0.46, 0.57, 0.86)
+	fill.light_energy = 0.55
+	fill.light_specular = 0.1
+	fill.shadow_enabled = false
+	fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	add_child(fill)
+
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-38, -60, 0)
-	sun.light_color = Color(0.85, 0.55, 0.6)
-	sun.light_energy = 0.55
-	sun.shadow_enabled = true
+	sun.light_color = Color(0.85, 0.62, 0.66)
+	sun.light_energy = 0.7
+	sun.shadow_enabled = not Game.mobile
 	sun.directional_shadow_max_distance = 140.0
 	sun.visible = false
 	add_child(sun)
@@ -365,6 +400,97 @@ func _environment() -> void:
 	mr.colors = PackedColorArray([Color.BLACK, Color.WHITE, Color.WHITE, Color.BLACK])
 	_motes.color_ramp = mr
 	add_child(_motes)
+
+
+## Walks the finished level and hangs extra wall sconces wherever a floor is far from any light,
+## plus soft fill lights over open floors with no wall nearby. Keeps every space readable.
+func _auto_lights() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var space := get_world_3d().direct_space_state
+	var lights: Array[Vector3] = []
+	for n: OmniLight3D in find_children("*", "OmniLight3D", true, false):
+		lights.append(n.global_position)
+	var ray := PhysicsRayQueryParameters3D.new()
+	ray.collision_mask = Game.L_WORLD
+	var pt := PhysicsPointQueryParameters3D.new()
+	pt.collision_mask = Game.L_WORLD
+	var dirs := [Vector3.RIGHT, Vector3.LEFT, Vector3.FORWARD, Vector3.BACK]
+	# 1. every walkable floor cell (10 m grid, 3 m layers) with headroom
+	var cands: Array = []  # [light pos, is_sconce]
+	var seen := {}
+	var y := -14.0
+	while y < 124.0:
+		for xi in range(-60, 132, 7):
+			for zi in range(-196, 112, 7):
+				ray.from = Vector3(xi, y + 3.0, zi)
+				ray.to = Vector3(xi, y, zi)
+				var hit := space.intersect_ray(ray)
+				if hit.is_empty() or hit["normal"].y < 0.75:
+					continue
+				var f: Vector3 = hit["position"]
+				var key := Vector3i(roundi(f.x / 9.0), roundi(f.y / 3.0), roundi(f.z / 9.0))
+				if seen.has(key) or f.y < kill_height(f) + 1.0:
+					continue
+				seen[key] = true
+				var th := toxic_height(f)
+				if f.y < th:
+					# under the fen's sludge: a low green glow hanging over the surface
+					cands.append([Vector3(f.x, th + 3.2, f.z), "water"])
+					continue
+				var c := f + Vector3.UP * 2.7
+				pt.position = c
+				if not space.intersect_point(pt, 1).is_empty():
+					continue
+				pt.position = f + Vector3.UP * 0.6
+				if not space.intersect_point(pt, 1).is_empty():
+					continue
+				var best := {}
+				var best_d := 1e9
+				for d: Vector3 in dirs:
+					ray.from = c
+					ray.to = c + d * 7.0
+					var w := space.intersect_ray(ray)
+					if not w.is_empty() and absf(w["normal"].y) < 0.3:
+						var dd: float = c.distance_to(w["position"])
+						if dd < best_d:
+							best_d = dd
+							best = w
+				if best.is_empty():
+					cands.append([f + Vector3.UP * 4.5, "fill"])
+				else:
+					cands.append([best["position"] + best["normal"] * 0.32, "sconce"])
+		y += 3.0
+	# 2. greedy farthest-first: always light the darkest remaining spot
+	var near := PackedFloat32Array()
+	near.resize(cands.size())
+	for i in cands.size():
+		var m := 1e9
+		for l in lights:
+			m = minf(m, l.distance_squared_to(cands[i][0]))
+		near[i] = m
+	var cap := 36 if Game.mobile else 130
+	for n in cap:
+		var bi := -1
+		var bd := 9.0 * 9.0
+		for i in cands.size():
+			if near[i] > bd:
+				bd = near[i]
+				bi = i
+		if bi < 0:
+			break
+		var at: Vector3 = cands[bi][0]
+		match cands[bi][1]:
+			"sconce":
+				torch(at, Color(1.0, 0.58, 0.26), 2.0, 9.0)
+			"water":
+				glow(at, Color(0.55, 0.95, 0.4), 1.1, 12.0)
+			_:
+				glow(at, Color(0.95, 0.72, 0.52), 0.85, 13.0)
+		for i in cands.size():
+			near[i] = minf(near[i], at.distance_squared_to(cands[i][0]))
+	if "--shots" in OS.get_cmdline_user_args() or "--probe" in OS.get_cmdline_user_args():
+		print("[lights] floor cells=%d, extra lights placed (cap %d)" % [cands.size(), cap])
 
 
 func _spawn_player() -> void:
@@ -445,8 +571,8 @@ func cyl(base: Vector3, r: float, h: float, m: Material, collide := true, r_top 
 func torch(pos: Vector3, color := Color(1.0, 0.5, 0.18), energy := 2.2, rng := 9.0, bracket := true) -> void:
 	var t := Props.Torch.new()
 	t.color = color
-	t.energy = energy * 1.8
-	t.light_range = rng * 1.35
+	t.energy = energy * 2.6
+	t.light_range = rng * 1.7
 	t.position = pos
 	add_child(t)
 	if bracket:
@@ -461,9 +587,9 @@ func brazier(pos: Vector3, color := Color(1.0, 0.45, 0.12)) -> void:
 func glow(pos: Vector3, color: Color, energy := 2.0, rng := 10.0, shadows := false) -> OmniLight3D:
 	var l := OmniLight3D.new()
 	l.light_color = color
-	l.light_energy = energy * 1.25
-	l.omni_range = rng * 1.1
-	l.omni_attenuation = 1.3
+	l.light_energy = energy * 1.9
+	l.omni_range = rng * 1.35
+	l.omni_attenuation = 1.1
 	l.shadow_enabled = shadows
 	l.light_volumetric_fog_energy = 0.25 if rng > 20.0 else 0.8
 	l.position = pos
@@ -1348,7 +1474,7 @@ func _raise_maw_bridge() -> void:
 	Game.snd("bell", _bell.global_position, 8.0, 0.98, 0.0)
 
 
-# =====================================================================  E — THE MAW OF GRAVEWELL
+# =====================================================================  E — THE MAW OF FLESHVOW
 func _build_maw() -> void:
 	var c := MAW_C
 	blk(c.x - 36, c.x + 36, 34, 40, c.z - 36, c.z + 36, M["blood_floor"])

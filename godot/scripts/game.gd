@@ -17,6 +17,12 @@ var player: Player
 var level: Node3D
 var hud: Hud
 var env: Environment
+var key_light: DirectionalLight3D
+var menu: Node
+## A finger has touched the screen (or this is a phone): on-screen controls are in use.
+var touch := false
+## Phones and tablets: touch controls and a lighter rendering load.
+var mobile := false
 var kills := 0
 var total_enemies := 0
 var start_msec := 0
@@ -29,7 +35,7 @@ var score := 0
 var deaths := 0
 var gibs_made := 0
 var _save := ConfigFile.new()
-const SAVE_PATH := "user://gravewell.cfg"
+const SAVE_PATH := "user://fleshvow.cfg"
 
 var _streams := {}
 var _groups := {
@@ -41,8 +47,12 @@ var _groups := {
 	"fireball": ["fireball_1", "fireball_2", "fireball_3"],
 	"impact": ["spell_impact_1", "spell_impact_2", "spell_impact_3"],
 	"rubble": ["rock_wall_1", "rock_wall_2"],
-	"groan": ["groan_0", "groan_1", "groan_2", "groan_3", "groan_4", "groan_5"],
+	"groan_synth": ["groan_0", "groan_1", "groan_2", "groan_3", "groan_4", "groan_5"],
 }
+## Recorded CC0 sounds in assets/sfx override the synthesised ones; name~N files are variants.
+const REC_DIR := "res://assets/sfx/"
+var _variants := {}
+var _drone: AudioStreamPlayer
 var _pool3d: Array[AudioStreamPlayer3D] = []
 var _pool3d_i := 0
 var _pool2d: Array[AudioStreamPlayer] = []
@@ -58,6 +68,8 @@ var _snd_cool := {}
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_save.load(SAVE_PATH)
+	mobile = OS.has_feature("web_android") or OS.has_feature("web_ios") or OS.has_feature("mobile") or "--mobile" in OS.get_cmdline_user_args()
+	touch = mobile
 	for i in 48:
 		var p := AudioStreamPlayer3D.new()
 		p.max_distance = 90.0
@@ -73,11 +85,27 @@ func _ready() -> void:
 	_music.volume_db = -9.0
 	add_child(_music)
 	_streams.merge(Sfx.build())
+	_load_recordings()
+	_setup_buses()
+	for p in _pool3d:
+		p.bus = "World"
+	for p in _pool2d:
+		p.bus = "Near"
+	_drone = AudioStreamPlayer.new()
+	_drone.volume_db = -15.0
+	_drone.bus = "World"
+	var ds := stream("drone")
+	if ds is AudioStreamOggVorbis:
+		ds.loop = true
+	_drone.stream = ds
+	add_child(_drone)
 	Gore.init()
 
 
 # ---------------------------------------------------------------- sound
 func stream(name: String) -> AudioStream:
+	if _variants.has(name):
+		return _variants[name].pick_random()
 	if _groups.has(name):
 		name = _groups[name].pick_random()
 	if _streams.has(name):
@@ -89,6 +117,62 @@ func stream(name: String) -> AudioStream:
 	push_warning("missing sound " + name)
 	_streams[name] = null
 	return null
+
+
+func _load_recordings() -> void:
+	var names := ResourceLoader.list_directory(REC_DIR)
+	for f: String in names:
+		f = f.trim_suffix(".import").trim_suffix(".remap")
+		if not f.ends_with(".ogg"):
+			continue
+		var res := load(REC_DIR + f) as AudioStream
+		if res == null:
+			continue
+		var base := f.get_basename()
+		if "~" in base:
+			var key := base.get_slice("~", 0)
+			if not _variants.has(key):
+				_variants[key] = []
+			if not res in _variants[key]:
+				_variants[key].append(res)
+		else:
+			_streams[base] = res
+	if _tool_run():
+		print("[sfx] recorded: %d variant sets, %d names" % [_variants.size(), names.size()])
+
+
+## Stone rooms: a reverb send for everything in the world, a short room on close sounds (guns,
+## UI), and a limiter on the master so a horde can never clip.
+func _setup_buses() -> void:
+	if AudioServer.get_bus_index("World") != -1:
+		return
+	var master := AudioServer.get_bus_index("Master")
+	var lim := AudioEffectLimiter.new()
+	lim.ceiling_db = -0.5
+	lim.threshold_db = -3.0
+	AudioServer.add_bus_effect(master, lim)
+	for spec in [["World", 0.62, 0.24], ["Near", 0.45, 0.12]]:
+		AudioServer.add_bus()
+		var i := AudioServer.bus_count - 1
+		AudioServer.set_bus_name(i, spec[0])
+		AudioServer.set_bus_send(i, "Master")
+		var rv := AudioEffectReverb.new()
+		rv.room_size = spec[1]
+		rv.damping = 0.55
+		rv.spread = 0.8
+		rv.wet = spec[2] * (0.7 if mobile else 1.0)
+		rv.dry = 1.0
+		rv.predelay_msec = 22.0
+		rv.hipass = 0.15
+		AudioServer.add_bus_effect(i, rv)
+
+
+func play_drone(on: bool) -> void:
+	if _drone and on != _drone.playing:
+		if on:
+			_drone.play()
+		else:
+			_drone.stop()
 
 
 ## Positional sound. `cool` limits how often the same sound may start (seconds).
@@ -154,7 +238,7 @@ func tex(name: String) -> Texture2D:
 
 
 ## World-space triplanar material from a bm texture set (name_c colour, name_d normal).
-func mat(name: String, tile := 4.0, tint := Color.WHITE, rough := 0.92, emission := Color.BLACK) -> StandardMaterial3D:
+func mat(name: String, tile := 4.0, tint := Color.WHITE, rough := 0.8, emission := Color.BLACK) -> StandardMaterial3D:
 	var key := "%s|%s|%s|%s|%s" % [name, tile, tint, rough, emission]
 	if _mats.has(key):
 		return _mats[key]
@@ -237,6 +321,7 @@ const COMBO_NAMES := [[10, "GORE GOD"], [7, "SLAUGHTERHOUSE"], [5, "MASSACRE"], 
 var combo := 0
 var _combo_msec := 0
 var _hitstop_until := 0
+var _hitstop_off := true
 
 
 ## Fresh run: called by the level when it is built.
@@ -255,12 +340,10 @@ func reset_run() -> void:
 
 func add_score(points: int) -> void:
 	score += points
-	if hud:
-		hud.score_pop(points)
 
 
 func combo_mult() -> float:
-	return minf(1.0 + 0.5 * maxf(combo - 1, 0), 8.0)
+	return 1.0
 
 
 ## Automated test runs must never write the player's records.
@@ -296,7 +379,7 @@ func force_best(key: String, value: Variant) -> void:
 
 ## Campaign grade from final score.
 static func rank_for(points: int) -> String:
-	for r in [[70000, "S"], [50000, "A"], [32000, "B"], [18000, "C"]]:
+	for r in [[62000, "S"], [50000, "A"], [38000, "B"], [26000, "C"]]:
 		if points >= r[0]:
 			return r[1]
 	return "D"
@@ -313,27 +396,17 @@ func enemy_killed(e: Node) -> void:
 	add_score(int(base * combo_mult()))
 	if hud:
 		hud.update_kills()
-		if combo >= 2:
-			var label := ""
-			for c in COMBO_NAMES:
-				if combo >= c[0]:
-					label = c[1]
-					break
-			hud.combo(combo, label, COMBO_WINDOW)
-			if combo in [2, 3, 4, 5, 7, 10, 15, 20]:
-				hud.callout(label if combo <= 10 else "%s x%d" % [label, combo], Color(1.0, 0.3 + minf(combo, 10) * 0.05, 0.08))
-				snd2d("killtick", -4.0, 0.7 + minf(combo, 10) * 0.06)
-	# blood motes: bigger things bleed more; combos bleed more still
+	# blood motes: the dead feed you, bigger things more
 	if e is Node3D and is_instance_valid(e):
 		var pos: Vector3 = e.aim_point() if e.has_method("aim_point") else (e as Node3D).global_position + Vector3.UP
 		var hp_max: float = e.get("max_hp") if e.get("max_hp") != null else 60.0
-		BloodMote.burst(pos, clampi(int(hp_max / 45.0) + 1 + mini(combo, 4) / 2, 2, 9))
-		Gore.embers(pos, 8, 0.4, Color(1.0, 0.25, 0.08))
+		BloodMote.burst(pos, clampi(int(hp_max / 45.0) + 1, 2, 7))
 
 
 ## Freeze-frame punch for big hits. Restored by the wall clock in _process, so it can never stick.
 func hitstop(duration: float, scale := 0.12) -> void:
-	if "--playtest" in OS.get_cmdline_user_args():
+	# freeze-frames read as arcade: kept as an API, switched off
+	if _hitstop_off:
 		return
 	var now := Time.get_ticks_msec()
 	# one punch at a time: chains of gibs shouldn't turn into a slideshow
@@ -359,12 +432,14 @@ func callout(text: String, color := Color(0.9, 0.1, 0.05)) -> void:
 
 
 # ---------------------------------------------------------------- atmosphere
+## Grimdark in look, not in visibility: hazy warm fog, strong ambient fill and a soft key light
+## per zone so the architecture and every enemy always read.
 const ZONES := {
-	"gate": {"title": "THE CHARNEL GATE", "sub": "Where the bellmen buried what would not stay buried", "fog": Color(0.16, 0.1, 0.07), "dens": 0.0112, "vol": Color(0.25, 0.14, 0.08), "amb": Color(0.42, 0.3, 0.24), "amb_e": 1.50, "music": "dark_2"},
-	"fen": {"title": "THE ROT FEN", "sub": "The drowned do not float. They wait.", "fog": Color(0.09, 0.13, 0.06), "dens": 0.0154, "vol": Color(0.2, 0.3, 0.1), "amb": Color(0.3, 0.36, 0.24), "amb_e": 1.45, "music": "dark_4"},
-	"foundry": {"title": "THE RENDERING FOUNDRY", "sub": "Tallow, bonemeal, and the rest is sold as meat", "fog": Color(0.22, 0.07, 0.02), "dens": 0.0091, "vol": Color(0.5, 0.15, 0.04), "amb": Color(0.45, 0.26, 0.16), "amb_e": 1.40, "music": "action_3"},
-	"belfry": {"title": "THE FROSTBITTEN BELFRY", "sub": "Ring the bell and something below answers", "fog": Color(0.12, 0.1, 0.14), "dens": 0.0077, "vol": Color(0.25, 0.2, 0.3), "amb": Color(0.35, 0.32, 0.42), "amb_e": 1.55, "music": "dark_4"},
-	"maw": {"title": "THE MAW OF GRAVEWELL", "sub": "It has three mouths and it is always hungry", "fog": Color(0.2, 0.02, 0.02), "dens": 0.0084, "vol": Color(0.45, 0.04, 0.03), "amb": Color(0.45, 0.12, 0.1), "amb_e": 1.50, "music": "action_5"},
+	"gate": {"title": "THE CHARNEL GATE", "sub": "Where the bellmen buried what would not stay buried", "fog": Color(0.3, 0.25, 0.21), "dens": 0.0075, "vol": Color(0.25, 0.14, 0.08), "amb": Color(0.62, 0.53, 0.46), "amb_e": 2.3, "key": Color(1.0, 0.8, 0.62), "key_e": 0.75, "music": "dark_2"},
+	"fen": {"title": "THE ROT FEN", "sub": "The drowned do not float. They wait.", "fog": Color(0.3, 0.36, 0.26), "dens": 0.0085, "vol": Color(0.2, 0.3, 0.1), "amb": Color(0.56, 0.62, 0.5), "amb_e": 3.3, "key": Color(0.85, 1.0, 0.72), "key_e": 0.7, "music": "dark_4"},
+	"foundry": {"title": "THE RENDERING FOUNDRY", "sub": "Tallow, bonemeal, and the rest is sold as meat", "fog": Color(0.34, 0.21, 0.13), "dens": 0.0042, "vol": Color(0.5, 0.15, 0.04), "amb": Color(0.66, 0.52, 0.42), "amb_e": 3.3, "key": Color(1.0, 0.7, 0.46), "key_e": 1.1, "music": "action_3"},
+	"belfry": {"title": "THE FROSTBITTEN BELFRY", "sub": "Ring the bell and something below answers", "fog": Color(0.27, 0.27, 0.33), "dens": 0.0055, "vol": Color(0.25, 0.2, 0.3), "amb": Color(0.54, 0.54, 0.64), "amb_e": 2.3, "key": Color(0.78, 0.84, 1.0), "key_e": 0.85, "music": "dark_4"},
+	"maw": {"title": "THE MAW OF FLESHVOW", "sub": "It has three mouths and it is always hungry", "fog": Color(0.33, 0.14, 0.11), "dens": 0.006, "vol": Color(0.45, 0.04, 0.03), "amb": Color(0.64, 0.4, 0.35), "amb_e": 2.2, "key": Color(1.0, 0.55, 0.42), "key_e": 0.75, "music": "action_5"},
 }
 var zone := ""
 
@@ -380,6 +455,9 @@ func set_zone(id: String, announce := true) -> void:
 	tw.tween_property(env, "volumetric_fog_albedo", z["vol"], 2.5)
 	tw.tween_property(env, "ambient_light_color", z["amb"], 2.5)
 	tw.tween_property(env, "ambient_light_energy", z["amb_e"], 2.5)
+	if key_light:
+		tw.tween_property(key_light, "light_color", z["key"], 2.5)
+		tw.tween_property(key_light, "light_energy", z["key_e"], 2.5)
 	if not boss_dead:
 		music(z["music"])
 	if announce and hud:

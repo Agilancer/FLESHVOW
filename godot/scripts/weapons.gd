@@ -16,7 +16,7 @@ const DEFS := {
 		"ammo": "bullets", "rate": 0.038, "dmg": 8.5, "pellets": 1, "spread": 2.6, "sever": 1.35, "snd": "vulcan", "vol": -8.0,
 		"recoil": 0.004, "alt": "spin", "alt_use": 0, "alt_rate": 0.1,
 		"desc": "LMB grind  |  RMB keep the barrels screaming"},
-	"impaler": {"name": "THE IMPALER", "slot": 4, "src": "brown", "node": "beamRifle", "len": 0.74,
+	"impaler": {"name": "THE IMPALER", "slot": 4, "src": "brown", "node": "beamRifle", "len": 0.74, "shade": 0.55,
 		"ammo": "stakes", "rate": 0.7, "proj": "stake", "snd": "impaler", "vol": -2.0,
 		"recoil": 0.05, "alt": "charged", "alt_use": 2, "alt_rate": 1.1,
 		"desc": "LMB stake (pins corpses to walls)  |  RMB blasting stake"},
@@ -59,19 +59,18 @@ var _spin_snd_cd := 0.0
 var _beam_on := false
 var _beam_mesh: MeshInstance3D
 var _beam_player: AudioStreamPlayer
-var _flash: Node3D
-var _flash_star: MeshInstance3D
-var _flash_flames: Array[MeshInstance3D] = []
-var _flash_mats: Array[StandardMaterial3D] = []
+var _flash: MuzzleFlash
 var _flash_light: OmniLight3D
 var _flash_n := 0
+var _vm_env: Environment
+var _vm_flash_tw: Tween
 var _brass: Mesh
 var _shell_case: Mesh
 ## Per-weapon muzzle flash: tint, size, flame length, casing kind.
 const FLASH := {
-	"chewer": [Color(1.0, 0.78, 0.42), 0.85, 0.32, "brass"],
+	"chewer": [Color(1.0, 0.78, 0.42), 1.1, 0.4, "brass"],
 	"scatter": [Color(1.0, 0.62, 0.3), 1.55, 0.55, "shell"],
-	"grinder": [Color(1.0, 0.82, 0.48), 0.8, 0.3, "brass"],
+	"grinder": [Color(1.0, 0.82, 0.48), 1.05, 0.38, "brass"],
 	"impaler": [Color(1.0, 0.4, 0.32), 0.95, 0.4, ""],
 	"mortar": [Color(0.6, 1.0, 0.3), 1.1, 0.35, ""],
 	"skullcaster": [Color(1.0, 0.5, 0.22), 1.45, 0.6, ""],
@@ -96,6 +95,10 @@ func _ready() -> void:
 	svc.stretch = true
 	svc.set_anchors_preset(Control.PRESET_FULL_RECT)
 	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# the gun layer is premultiplied: additive flashes and sparks add light without boxing in black
+	var pm := CanvasItemMaterial.new()
+	pm.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	svc.material = pm
 	layer.add_child(svc)
 	var sv := SubViewport.new()
 	sv.transparent_bg = true
@@ -109,23 +112,30 @@ func _ready() -> void:
 	var e := Environment.new()
 	e.background_mode = Environment.BG_CLEAR_COLOR
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	e.ambient_light_color = Color(0.5, 0.42, 0.38)
-	e.ambient_light_energy = 1.3
+	e.ambient_light_color = Color(0.56, 0.5, 0.46)
+	e.ambient_light_energy = 2.1
 	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	vm_cam.environment = e
+	_vm_env = e
 	sv.add_child(vm_cam)
 	var key := DirectionalLight3D.new()
 	key.light_cull_mask = 2
 	key.light_color = Color(1.0, 0.72, 0.55)
-	key.light_energy = 2.0
+	key.light_energy = 2.8
 	key.rotation_degrees = Vector3(-35, 40, 0)
 	add_child(key)
 	var rim := DirectionalLight3D.new()
 	rim.light_cull_mask = 2
 	rim.light_color = Color(0.9, 0.2, 0.1)
-	rim.light_energy = 0.8
+	rim.light_energy = 1.4
 	rim.rotation_degrees = Vector3(10, -150, 0)
 	add_child(rim)
+	var cool := DirectionalLight3D.new()
+	cool.light_cull_mask = 2
+	cool.light_color = Color(0.55, 0.65, 0.9)
+	cool.light_energy = 0.9
+	cool.rotation_degrees = Vector3(-10, 120, 0)
+	add_child(cool)
 
 	holder = Node3D.new()
 	add_child(holder)
@@ -139,34 +149,10 @@ func _ready() -> void:
 	_beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_beam_mat.albedo_color = Color(1.0, 0.08, 0.05)
 
-	# muzzle flash: a ragged star facing the camera plus four flame tongues flaring forward
-	_flash = Node3D.new()
-	_flash.visible = false
+	# muzzle flash: an animated shader burst (see MuzzleFlash)
+	_flash = MuzzleFlash.new()
 	holder.add_child(_flash)
-	var star_m := Gore.additive_mat(Gore.flash_tex, Color.WHITE, BaseMaterial3D.BILLBOARD_DISABLED)
-	star_m.vertex_color_use_as_albedo = false
-	_flash_mats.append(star_m)
-	_flash_star = MeshInstance3D.new()
-	var q := QuadMesh.new()
-	q.size = Vector2(0.13, 0.13)
-	q.material = star_m
-	_flash_star.mesh = q
-	_flash_star.layers = 2
-	_flash_star.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_flash.add_child(_flash_star)
-	var flame_m := Gore.additive_mat(Gore.flame_tex, Color.WHITE, BaseMaterial3D.BILLBOARD_DISABLED)
-	flame_m.vertex_color_use_as_albedo = false
-	_flash_mats.append(flame_m)
-	var fq := QuadMesh.new()
-	fq.size = Vector2(0.05, 1.0)
-	fq.material = flame_m
-	for k in 4:
-		var f := MeshInstance3D.new()
-		f.mesh = fq
-		f.layers = 2
-		f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_flash.add_child(f)
-		_flash_flames.append(f)
+	_flash.set_layers(2)
 	var brass_m := StandardMaterial3D.new()
 	brass_m.albedo_color = Color(0.85, 0.62, 0.25)
 	brass_m.metallic = 0.9
@@ -225,7 +211,7 @@ func give(id: String, with_ammo := true) -> bool:
 		_build_model(id)
 		select(id)
 		Game.hud.callout(d["name"], Color(0.95, 0.75, 0.3))
-		Game.message(d["desc"], Color(0.75, 0.65, 0.5), 5.0)
+		Game.message(d["desc"].replace("LMB", "FIRE").replace("RMB", "ALT") if Game.touch else d["desc"], Color(0.75, 0.65, 0.5), 5.0)
 	_update_hud()
 	return new or got_ammo
 
@@ -267,6 +253,14 @@ func _build_model(id: String) -> void:
 		first = false
 		mi.layers = 2
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if d.has("shade"):
+			# pale models blow out under the gun-layer lights: darken their albedo
+			for k in mi.mesh.get_surface_count():
+				var sm := mi.get_active_material(k) as BaseMaterial3D
+				if sm:
+					sm = sm.duplicate()
+					sm.albedo_color = sm.albedo_color * Color(d["shade"], d["shade"], d["shade"], 1.0)
+					mi.set_surface_override_material(k, sm)
 	var s: float = d["len"] / maxf(aabb.size.z, 0.01)
 	gun.scale = Vector3.ONE * s
 	gun.rotation.y = PI
@@ -416,6 +410,8 @@ func _fire_primary(d: Dictionary) -> void:
 		return
 	_cd = d["rate"]
 	Game.snd2d(d["snd"], d["vol"], 1.0, 0.07)
+	if current == "scatter":
+		get_tree().create_timer(0.38).timeout.connect(func(): Game.snd2d("shotgun_pump", -9.0, 1.0, 0.04))
 	_kick(d)
 	if d.has("proj"):
 		_spawn_proj(d["proj"], 0)
@@ -473,37 +469,23 @@ func _muzzle_flash() -> void:
 	var flen: float = f[2]
 	var pos := mz.global_position
 	_flash_n += 1
-	for m in _flash_mats:
-		m.albedo_color = tint
-	_flash.global_position = pos
-	_flash.rotation = Vector3(0, 0, randf() * TAU)
-	_flash.scale = Vector3.ONE
-	_flash_star.scale = Vector3.ONE * size
-	# flame tongues: long axis flares out from the barrel at ~30-45 degrees, broad side to the camera
-	for k in _flash_flames.size():
-		var fl := _flash_flames[k]
-		var ang := k * TAU / 4.0 + randf_range(-0.35, 0.35)
-		var tilt := deg_to_rad(randf_range(14.0, 32.0))
-		var axis := (Vector3.FORWARD * cos(tilt) + Vector3(cos(ang), sin(ang), 0.0) * sin(tilt)).normalized()
-		var length := flen * 0.45 * size * randf_range(0.55, 1.15)
-		var width := axis.cross(Vector3.BACK).normalized()
-		if width.length() < 0.1:
-			width = Vector3.RIGHT
-		var long := -axis
-		var normal := width.cross(long).normalized()
-		fl.transform = Transform3D(Basis(width * size * randf_range(0.8, 1.3), long * length, normal), axis * length * 0.5)
-	_flash.visible = true
+	var fast: bool = DEFS[current]["rate"] < 0.1
+	_flash.fire(pos, cam.global_basis, tint, size, flen, 0.095 if fast else (0.11 if f[1] > 1.2 else 0.085))
 	_flash_light.light_color = tint
 	_flash_light.global_position = pos
-	_flash_light.light_energy = 3.0 + size * 1.5
+	_flash_light.light_energy = 5.0 + size * 3.0
 	var tw := create_tween()
-	tw.tween_property(_flash_light, "light_energy", 0.0, 0.08)
-	var fid := _flash_n
-	get_tree().create_timer(0.04 if f[1] < 1.2 else 0.055).timeout.connect(func():
-		if fid == _flash_n:
-			_flash.visible = false)
+	tw.tween_interval(0.035)
+	tw.tween_property(_flash_light, "light_energy", 0.0, 0.07)
+	# the shot lights the gun itself for a couple of frames
+	if _vm_flash_tw:
+		_vm_flash_tw.kill()
+	_vm_env.ambient_light_color = Color(0.56, 0.5, 0.46).lerp(tint, 0.6)
+	_vm_env.ambient_light_energy = 2.1 + 3.0 * size
+	_vm_flash_tw = create_tween().set_parallel(true)
+	_vm_flash_tw.tween_property(_vm_env, "ambient_light_energy", 2.1, 0.09).set_delay(0.03)
+	_vm_flash_tw.tween_property(_vm_env, "ambient_light_color", Color(0.56, 0.5, 0.46), 0.09).set_delay(0.03)
 	# fast weapons only puff every few shots
-	var fast: bool = DEFS[current]["rate"] < 0.1
 	var fwd := -cam.global_basis.z
 	if not fast or _flash_n % 3 == 0:
 		var smoke := Gore._particles(pos + fwd * 0.05, Gore.smoke_quad, 3 if fast else 5, 0.7, fwd + Vector3.UP * 0.3, 30.0, 0.4, 1.4 * f[1], -0.6, 0.12, 0.3 * f[1])
@@ -535,9 +517,35 @@ func _muzzle_flash() -> void:
 # ------------------------------------------------------------------ hitscan
 func _aim_dir(spread_deg: float) -> Vector3:
 	var b := cam.global_basis
+	if Game.touch:
+		b = _assisted_basis(b)
 	var a := randf() * TAU
 	var r := sqrt(randf()) * deg_to_rad(spread_deg)
 	return (-b.z + b.x * cos(a) * tan(r) + b.y * sin(a) * tan(r)).normalized()
+
+
+## Touch screens: bend the aim a few degrees onto the nearest visible enemy near the crosshair.
+func _assisted_basis(b: Basis) -> Basis:
+	var fwd := -b.z
+	var origin := cam.global_position
+	var best: Vector3 = fwd
+	var best_dot := cos(deg_to_rad(7.0))
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if not is_instance_valid(e) or not e.has_method("aim_point"):
+			continue
+		var to: Vector3 = e.aim_point() - origin
+		var dist := to.length()
+		if dist > 45.0 or dist < 0.5:
+			continue
+		var d := fwd.dot(to / dist)
+		if d > best_dot:
+			var q := PhysicsRayQueryParameters3D.create(origin, e.aim_point(), Game.L_WORLD)
+			if get_world_3d().direct_space_state.intersect_ray(q).is_empty():
+				best_dot = d
+				best = to / dist
+	if best == fwd:
+		return b
+	return Basis.looking_at(best, b.y)
 
 
 func _hitscan(dmg: float, pellets: int, spread: float, sever: float, knock: float) -> void:
@@ -566,7 +574,9 @@ func _apply_hit(hit: Dictionary, dmg: float, dir: Vector3, src: Dictionary) -> i
 	if c is Area3D and c.has_meta("owner"):
 		var o: Object = c.get_meta("owner")
 		if is_instance_valid(o) and o.has_method("take_hit"):
+			Game.snd("flesh", hit.position, -6.0, 1.0, 0.15, 0.05)
 			return 1 if o.take_hit(c.get_meta("part"), dmg, hit.position, dir, src) else 0
+	Game.snd("stonehit", hit.position, -12.0, 1.0, 0.2, 0.06)
 	Gore.sparks(hit.position, hit.normal, 5)
 	Gore.impact(hit.position, hit.normal)
 	Gore.dust(hit.position, hit.normal)
